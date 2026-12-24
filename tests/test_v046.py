@@ -48,7 +48,11 @@ here = App(key=r"HKLM\X\Uninstall\Here", name="Here", uninstall='"C:\\Program Fi
            location=game)
 assert W.entry_status(here) == "", "program folder still there"
 assert W.entry_status(App(key="k", name="driver", uninstall="rundll32.exe x.dll,Uninstall")) == ""
-assert W.entry_status(App(key="k", name="msi", uninstall="MsiExec.exe /X{11111111-2222-3333-4444-555555555555}")) == ""
+msi = App(key="k", name="msi", uninstall="MsiExec.exe /X{11111111-2222-3333-4444-555555555555}")
+W._msi_known = lambda code: True
+assert W.entry_status(msi) == "", "Windows Installer knows it: installed"
+W._msi_known = lambda code: False
+assert "Windows Installer no longer" in W.entry_status(msi)
 assert W.installer_type(gta) == "steam" and not W.can_be_silent(gta)
 
 # the same Apps & features entry seen as HKLM32\... and HKLM\SOFTWARE\WOW6432Node\... is one item

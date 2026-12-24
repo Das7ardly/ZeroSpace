@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 OUT="${1:-$(mktemp -d)}"
 mkdir -p "$OUT"
-export QT_QPA_PLATFORM=offscreen PYTHONUTF8=1
+export QT_QPA_PLATFORM=offscreen PYTHONUTF8=1 PYTHONUNBUFFERED=1
 failed=()
 
 run() {   # run <name> <python arguments...>
