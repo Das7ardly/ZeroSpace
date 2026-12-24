@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0
+## 1.1.0 (24.12.2026)
 
 **New**
 - Fast scan: whole NTFS drives are read from the drive's own file table (like WizTree does) instead of opening every folder. On a test drive with 1.24 million files it took 5 seconds instead of 8 minutes. ZeroSpace falls back to the normal scan for single folders, other file systems and network drives.
