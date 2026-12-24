@@ -22,6 +22,7 @@ win = MainWindow()
 win.resize(1360, 860)
 win.show()
 sp, view = win.space, win.space.map.changes
+sp.cb_exact.setChecked(False)                # on Windows the demo files really are empty on disk
 
 
 def scan():

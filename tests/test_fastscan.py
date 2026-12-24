@@ -97,8 +97,19 @@ def check(slow_all, full, top_path, sep):
             assert c.row == i and c.parent is n
         sizes = [c.size for c in n.children]
         assert sizes == sorted(sizes, reverse=True)
-    tops = [t for t in res.top_files if t[1].startswith(top_path)]
-    assert any(t[1] == sep.join([top_path, "Игри & Demo %TEMP%", "Филм 🎬.mkv"]) and t[0] == 30_000_000 for t in tops), tops[:5]
+    # the largest files: same as the ones in the tree (from 25 MB up those are rows of their own)
+    big, stack = [], [res.root]
+    while stack:
+        for c in stack.pop().children or []:
+            if c.kind == "file":
+                big.append((c.size, c.path()))
+            elif c.is_dir:
+                stack.append(c)
+    big.sort(reverse=True)
+    listed = [(s, p) for s, p, _ in res.top_files if s >= scanner.BIG_FILE]
+    assert [s for s, _ in listed] == [s for s, _ in big[:scanner.TOP_FILES]] and set(listed) <= set(big)
+    movie = (30_000_000, sep.join([top_path, "Игри & Demo %TEMP%", "Филм 🎬.mkv"]))
+    assert movie in big and (movie in listed or listed[-1][0] >= movie[0])
     res, node = full(True)
     links = node.find(sep.join([top_path, "links"]))
     assert links.size == 2_000_000 and links.files == 151, (links.size, links.files)
