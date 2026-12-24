@@ -1,5 +1,7 @@
 Unicode true
-Target amd64-unicode
+!ifdef AMD64            ; only for testing with 64-bit-only Wine; the Windows NSIS has no such stub
+  Target amd64-unicode
+!endif
 !ifndef VERSION
   !define VERSION "0.0.0"
 !endif

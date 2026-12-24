@@ -24,6 +24,6 @@ ZEROSPACE_DEMO=1 QT_QPA_PLATFORM=offscreen ZEROSPACE_SMOKE="$WW\\smoke" timeout 
 grep -q "pages ok: dash, home, space, find, apps, left, restore, hist" "$WORK/smoke/smoke.txt" || { echo "smoke test failed"; exit 1; }
 [ "$(ls "$WORK/smoke"/*.png | wc -l)" -eq 8 ] || { echo "missing screenshots"; exit 1; }
 mkdir -p "$WORK/release"
-( cd "$SRC/packaging" && for f in installer portable; do makensis -V2 -DVERSION="$VERSION" -DSRC="$D" $f.nsi; done \
+( cd "$SRC/packaging" && for f in installer portable; do makensis -V2 -DAMD64 -DVERSION="$VERSION" -DSRC="$D" $f.nsi; done \
   && mv -f ZeroSpace-*-"$VERSION".exe "$WORK/release/" )
 ls -la "$WORK/release"/*"$VERSION".exe
