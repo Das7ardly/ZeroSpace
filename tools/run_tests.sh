@@ -7,7 +7,11 @@ cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 OUT="${1:-$(mktemp -d)}"
 mkdir -p "$OUT"
-export QT_QPA_PLATFORM=offscreen PYTHONUTF8=1 PYTHONUNBUFFERED=1
+export PYTHONUTF8=1 PYTHONUNBUFFERED=1
+case "$(uname -s)" in
+  MINGW*|MSYS*) export QT_QPA_PLATFORM=windows ;;      # the fonts and sizes people really see
+  *) export QT_QPA_PLATFORM=offscreen ;;
+esac
 failed=()
 
 run() {   # run <name> <python arguments...>

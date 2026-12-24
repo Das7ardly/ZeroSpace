@@ -30,6 +30,16 @@ LONG = "C:\\Users\\Kikka\\AppData\\Local\\Packages\\Microsoft.SomeVeryLongPackag
        "Roaming\\VeryLongFolderNameWithoutAnySpacesAtAll\\AnotherQuiteLongFolderName\\file_with_a_long_name.bin"
 
 
+def widest(w, depth=0):
+    """Which child asks for the most width (printed when a page is too wide)."""
+    kids = [c for c in w.children() if hasattr(c, "minimumSizeHint") and not c.isHidden()]
+    if kids and depth < 7:
+        k = max(kids, key=lambda c: max(c.minimumSizeHint().width(), c.minimumWidth()))
+        text = k.text()[:60] if hasattr(k, "text") and callable(k.text) else ""
+        print(f"    {'  ' * depth}{type(k).__name__} {k.minimumSizeHint().width()} {text!r}")
+        widest(k, depth + 1)
+
+
 def check(name):
     app.processEvents()
     w = win.minimumSizeHint().width()
@@ -39,6 +49,7 @@ def check(name):
     print(f"{name:18s} window min {w:5d}  page min {pw:5d}  window now {win.width()}")
     if w > LIMIT or win.width() > LIMIT:
         bad.append(f"{name}: needs {w}px")
+        widest(page)
 
 
 def wait(cond, then, tries=300):
@@ -49,6 +60,9 @@ def wait(cond, then, tries=300):
 
 
 def s1():
+    fm = win.fontMetrics()
+    print(f"font {win.font().family()} {win.font().pointSizeF()}pt, {win.logicalDpiX()} dpi, "
+          f"'ZeroSpace' is {fm.horizontalAdvance('ZeroSpace')}px")
     ov = win.overview
     # three big drives, every category present (the reported case)
     for i, d in enumerate("CDG"):
