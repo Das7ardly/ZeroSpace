@@ -28,7 +28,7 @@ for t in tests/test_*.py; do
   name="$(basename "$t" .py)"
   run "$name" -m "tests.$name"
 done
-for name in ui_test_home ui_test_042 ui_test_046 ui_width_test; do
+for name in ui_test_100 ui_test_home ui_test_042 ui_test_046 ui_width_test; do
   run "$name" "tools/$name.py" "$OUT/$name"
 done
 if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
