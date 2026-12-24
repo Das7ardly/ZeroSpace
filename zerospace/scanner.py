@@ -6,6 +6,7 @@ drive fits in memory. Junctions and symlinks are skipped (no double counting).
 """
 import heapq
 import os
+import shutil
 import stat
 import time
 
@@ -19,7 +20,7 @@ REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 class Node:
     __slots__ = ("name", "parent", "size", "files", "dirs", "mtime", "children",
-                 "cats", "kind", "error", "_path", "row", "alloc")
+                 "cats", "kind", "_path", "row", "alloc")
 
     def __init__(self, name, parent, kind="dir"):
         self.name = name
@@ -31,7 +32,6 @@ class Node:
         self.children = [] if kind == "dir" else None
         self.cats = {} if kind == "dir" else None
         self.kind = kind          # dir | file | group
-        self.error = False
         self._path = None
         self.row = 0
         self.alloc = 0
@@ -81,12 +81,15 @@ class Node:
 
 
 class ScanResult:
-    def __init__(self, root, top_files, seconds, cancelled, errors):
+    def __init__(self, root, top_files, seconds, cancelled, errors, exact=False, hardlink_bytes=0, hidden=0):
         self.root = root
         self.top_files = top_files      # list of (size, path, mtime) largest first
         self.seconds = seconds
         self.cancelled = cancelled
         self.errors = errors
+        self.exact = exact                      # sizes on disk were measured
+        self.hardlink_bytes = hardlink_bytes    # counted once instead of several times
+        self.hidden = hidden                    # space Windows does not let a scan see
 
 
 def _is_link(entry) -> bool:
@@ -165,7 +168,6 @@ def scan(root_path, progress=None, cancel=None, big_file=BIG_FILE, exact=False):
         try:
             it = os.scandir(path)
         except OSError:
-            node.error = True
             errors += 1
             continue
         small_n = 0
@@ -274,7 +276,6 @@ def scan(root_path, progress=None, cancel=None, big_file=BIG_FILE, exact=False):
         # whole drive: what the scan could not see (NTFS metadata, shadow copies,
         # System Volume Information, folders without access) is shown as one item
         try:
-            import shutil
             used = shutil.disk_usage(root_path).used
             hidden = used - root.alloc
         except OSError:
@@ -293,8 +294,4 @@ def scan(root_path, progress=None, cancel=None, big_file=BIG_FILE, exact=False):
     if progress:
         progress(files_seen, dirs_seen, bytes_seen, "")
     top = sorted(heap, reverse=True)
-    res = ScanResult(root, top, time.monotonic() - t0, cancelled, errors)
-    res.exact = exact
-    res.hardlink_bytes = hardlink_bytes
-    res.hidden = max(hidden, 0)
-    return res
+    return ScanResult(root, top, time.monotonic() - t0, cancelled, errors, exact, hardlink_bytes, max(hidden, 0))

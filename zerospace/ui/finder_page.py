@@ -1,6 +1,5 @@
 """Find files: large files and duplicate files."""
 import os
-import string
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
@@ -9,6 +8,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QComboBox, QPushButton, QTr
 
 from .. import fmt, finder, quarantine, winapps
 from ..leftovers import Leftover
+from ..drives import list_drives
 from ..paths import IS_WIN, demo_mode
 from .theme import C
 from .widgets import Card, label, hbox, segmented, ElidedLabel
@@ -104,11 +104,10 @@ class FinderPage(QWidget):
             demo.build()
             self.where.addItem("Demo user folder", demo.env()["USERPROFILE"])
         self.where.addItem(f"Your user folder ({home})", home)
-        if IS_WIN:
-            for d in string.ascii_uppercase:
-                p = f"{d}:\\"
-                if os.path.exists(p):
-                    self.where.addItem(f"Drive {d}: (skips Windows and programs)", p)
+        for d in list_drives(network=True):
+            if not d.name.startswith("Demo"):
+                self.where.addItem(f"Network drive {d.name}" if d.network else
+                                   f"Drive {d.name} (skips Windows and programs)", d.path)
         self.where.addItem("Choose folder…", None)
 
     def _where_changed(self, i):
@@ -295,6 +294,10 @@ class FinderPage(QWidget):
         if self.mode == "dups" and not finder.keeps_one(self.groups):
             QMessageBox.warning(self, "Remove", "Every copy of a file is ticked. Keep at least one copy of each.")
             return
+        if self.mode == "dups" and not finder.kept_copies_ok(self.groups):
+            QMessageBox.warning(self, "Remove", "A copy that should stay was moved, changed or deleted since the "
+                                                "scan. Scan again before removing anything.")
+            return
         items = [Leftover("userfile", f.path, "Duplicate copy" if self.mode == "dups" else "Large file",
                           "likely", f.size, True) for f in sel]
         how = confirm_remove(self, items, "files")
@@ -310,6 +313,7 @@ class FinderPage(QWidget):
     def _removed(self, batch, items):
         if isinstance(batch, Exception):
             self.status.setText(f"Error: {batch}")
+            self._update()
             return
         gone = {lo.path for lo in items if lo.result in ("In quarantine", "Deleted", "Already gone.")}
         refused = [lo for lo in items if lo.path not in gone]

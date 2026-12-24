@@ -1,7 +1,7 @@
 """Read-only checks on a real PC. Changes nothing. Run: py tools\\probe_04.py"""
 import os, sys, time, shutil
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from zerospace import scanner, winapps, orphans, finder, fmt, paths
+from zerospace import scanner, winapps, orphans, finder, fmt
 
 print("admin:", winapps.is_admin())
 demo = os.path.join(os.environ["LOCALAPPDATA"], "ZeroSpace", "demo-drive")

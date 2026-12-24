@@ -1,12 +1,23 @@
+import html
+
 from PySide6.QtCore import Qt, QRectF, Signal, QSize, QRect, QPoint
 from PySide6.QtGui import QColor, QPainter, QFontMetrics, QPen
 from PySide6.QtWidgets import (QFrame, QLabel, QVBoxLayout, QHBoxLayout, QWidget, QStyledItemDelegate,
                                QStyleOptionViewItem, QStyle, QApplication, QToolTip, QPushButton, QButtonGroup,
                                QSizePolicy, QLayout)
 
-from .. import fmt
+from .. import fmt, winapps
+from ..paths import IS_WIN
 from ..treemap import squarify
 from .theme import C
+
+
+HALF_YEAR = 183 * 86400          # "not used in 6+ months"
+
+
+def usage_color(share):
+    """Colour of a drive's usage bar."""
+    return C["bad"] if share > 0.9 else C["warn"] if share > 0.8 else C["blue"]
 
 
 def label(text="", obj=None, wrap=False):
@@ -16,6 +27,19 @@ def label(text="", obj=None, wrap=False):
     if wrap:
         lb.setWordWrap(True)
     return lb
+
+
+def admin_banner(main, text):
+    bar = QFrame()
+    bar.setObjectName("Banner")
+    ab = QHBoxLayout(bar)
+    ab.setContentsMargins(12, 8, 10, 8)
+    ab.addWidget(label(text, wrap=True), 1)
+    rb = QPushButton("Restart as administrator")
+    rb.clicked.connect(main.restart_admin)
+    ab.addWidget(rb)
+    bar.setVisible(IS_WIN and not winapps.is_admin())
+    return bar
 
 
 class FlowLayout(QLayout):
@@ -146,7 +170,6 @@ class Breadcrumb(QLabel):
         return QSize(300, super().sizeHint().height())
 
     def _apply(self):
-        import html
         fm = self.fontMetrics()
         w = max(self.contentsRect().width(), 40)
         sep = " › "
@@ -215,7 +238,10 @@ class LegendRow(QWidget):
         return QSize(24, self.fontMetrics().height() + 4)
 
     def paintEvent(self, e):
-        p = QPainter(self)
+        with QPainter(self) as p:          # ended even if painting fails, or Qt crashes on exit
+            self._paint(p)
+
+    def _paint(self, p):
         fm = self.fontMetrics()
         x, w, h = 0, self.width(), self.height()
         base = (h + fm.ascent() - fm.descent()) // 2
@@ -254,12 +280,12 @@ class Card(QFrame):
         self.lay.setSpacing(spacing)
 
 
-def hbox(*widgets, spacing=8, margins=(0, 0, 0, 0), stretch_at=None):
+def hbox(*widgets, spacing=8, margins=(0, 0, 0, 0)):
     w = QWidget()
     lay = QHBoxLayout(w)
     lay.setContentsMargins(*margins)
     lay.setSpacing(spacing)
-    for i, x in enumerate(widgets):
+    for x in widgets:
         if x is None:
             lay.addStretch(1)
         elif isinstance(x, int):
@@ -307,7 +333,10 @@ class StackBar(QWidget):
         self.update()
 
     def paintEvent(self, e):
-        p = QPainter(self)
+        with QPainter(self) as p:          # ended even if painting fails, or Qt crashes on exit
+            self._paint(p)
+
+    def _paint(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect())
         p.setPen(Qt.NoPen)
@@ -406,7 +435,10 @@ class Treemap(QWidget):
                     self.rects.append((QRectF(sx, sy, sw, sh), sub[j], 1))
 
     def paintEvent(self, e):
-        p = QPainter(self)
+        with QPainter(self) as p:          # ended even if painting fails, or Qt crashes on exit
+            self._paint(p)
+
+    def _paint(self, p):
         p.fillRect(self.rect(), QColor(C["surface"]))
         if not self.rects:
             p.setPen(QColor(C["dim"]))

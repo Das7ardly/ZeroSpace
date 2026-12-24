@@ -3,15 +3,14 @@ import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit, QComboBox, QFrame,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLineEdit, QComboBox,
                                QButtonGroup, QTreeWidget, QTreeWidgetItem, QMessageBox, QCheckBox, QProgressBar,
                                QInputDialog)
 
 from .. import fmt, winapps, quarantine, restorepoints, orphans
-from ..paths import IS_WIN
 from ..settings import SETTINGS
 from .theme import C, CONF
-from .widgets import Card, label, hbox, ElidedLabel
+from .widgets import Card, admin_banner, label, hbox, ElidedLabel
 from .leftover_view import LeftoverTree, confirm_remove
 from .workers import FuncWorker
 
@@ -32,19 +31,6 @@ def page_header(title, sub_label, *right):
     for r in right:
         lay.addWidget(r, 0, Qt.AlignBottom)
     return row
-
-
-def admin_banner(main, text):
-    bar = QFrame()
-    bar.setObjectName("Banner")
-    ab = QHBoxLayout(bar)
-    ab.setContentsMargins(12, 8, 10, 8)
-    ab.addWidget(label(text, wrap=True), 1)
-    rb = QPushButton("Restart as administrator")
-    rb.clicked.connect(main.restart_admin)
-    ab.addWidget(rb)
-    bar.setVisible(IS_WIN and not winapps.is_admin())
-    return bar
 
 
 def chips(options, on_change):
@@ -218,6 +204,7 @@ class LeftoversPage(QWidget):
     def _removed(self, batch):
         if isinstance(batch, Exception):
             self.status.setText(f"Error: {batch}")
+            self._update()
             return
         self.tree.show_results()
         failed = sum(1 for r in batch["items"] if not r["done"])
@@ -433,26 +420,27 @@ class HistoryPage(QWidget):
         self.b_restore = QPushButton("Put back")
         self.b_restore.setObjectName("Primary")
         self.b_restore.clicked.connect(self._restore)
+        self.b_empty = empty
         lay.addWidget(hbox(self.status, None, self.b_purge, self.b_restore))
-        self.load()
+        self.worker = self.size_worker = None
+        self._run(quarantine.purge_old, lambda _: None)
 
     def showEvent(self, e):
         self.load()
         super().showEvent(e)
 
     def load(self):
-        quarantine.purge_old()
         idx = quarantine.load_index()
         self.list.clear()
         for b in idx:
             days_left = max(0, quarantine.KEEP_DAYS - int((time.time() - b["time"]) / 86400))
-            restorable = any(r.get("done") and r.get("stored") and not r.get("back") for r in b["items"])
+            restorable = quarantine.can_undo(b)
             status = ("put back" if b.get("restored") else
                       f"undo possible {days_left} more days" if restorable else "deleted for good")
             top = QTreeWidgetItem([time.strftime("%d.%m.%Y  %H:%M", time.localtime(b["time"])), b["title"],
                                    str(b["count"]), fmt.size(b["size"]), status])
             top.setData(0, Qt.UserRole, b)
-            top.setForeground(4, QColor(C["muted"] if b.get("restored") else C["accent_hi"]))
+            top.setForeground(4, QColor(C["accent_hi"] if restorable else C["muted"]))
             for r in b["items"]:
                 st = ("back" if r.get("back") else r["note"] if r.get("note") else
                       "deleted for good" if r.get("deleted") else
@@ -465,9 +453,36 @@ class HistoryPage(QWidget):
             self.list.addTopLevelItem(top)
         if self.list.topLevelItemCount():
             self.list.setCurrentItem(self.list.topLevelItem(0))
-        active = [b for b in idx if not b.get("restored")]
-        self.sub.setText(f"Everything ZeroSpace removes stays in quarantine for {quarantine.KEEP_DAYS} days. "
-                         f"{len(active)} removal{'' if len(active) == 1 else 's'} can be undone, quarantine uses {fmt.size(quarantine.total_size())}.")
+        self.undoable = sum(quarantine.can_undo(b) for b in idx)
+        self._show_summary()
+        if self.undoable and not (self.size_worker and self.size_worker.isRunning()):
+            self.size_worker = FuncWorker(quarantine.total_size, parent=self)      # can be many GB of files
+            self.size_worker.done.connect(self._show_summary)
+            self.size_worker.start()
+        self._sel()
+
+    def _show_summary(self, size=None):
+        n = self.undoable
+        self.sub.setText(f"Quarantined items can be put back for {quarantine.KEEP_DAYS} days; items deleted for good "
+                         f"can't. {n or 'No'} removal{'' if n == 1 else 's'} can be undone"
+                         + (f", quarantine uses {fmt.size(size)}." if isinstance(size, int) else "."))
+
+    def _run(self, fn, then):
+        """Undo and delete move real files: never on the UI thread, never two at once."""
+        if self.worker and self.worker.isRunning():
+            return
+
+        def done(res):
+            if isinstance(res, Exception):
+                self.status.setText(f"Error: {res}")
+            else:
+                then(res)
+            self.load()
+        self.worker = FuncWorker(fn, parent=self)
+        self.worker.critical = True
+        self.worker.done.connect(done)
+        self.worker.finished.connect(self._sel)
+        self.worker.start()
         self._sel()
 
     def _cur(self):
@@ -478,31 +493,35 @@ class HistoryPage(QWidget):
 
     def _sel(self):
         b = self._cur()
-        self.b_restore.setEnabled(bool(b) and not b.get("restored"))
-        self.b_purge.setEnabled(bool(b))
+        free = not (self.worker and self.worker.isRunning())
+        self.b_restore.setEnabled(free and bool(b) and quarantine.can_undo(b))
+        self.b_purge.setEnabled(free and bool(b))
+        self.b_purge.setText("Delete for good" if b and quarantine.can_undo(b) else "Remove from list")
+        self.b_empty.setEnabled(free)
 
     def _restore(self):
         b = self._cur()
         if not b:
             return
-        errs = quarantine.restore(b["id"])
-        self.status.setText("Put back." if not errs else f"Put back with {len(errs)} problem(s): {errs[0]}")
-        self.load()
+        self.status.setText(f"Putting back “{b['title']}”…")
+        self._run(lambda: quarantine.restore(b["id"]), lambda errs: self.status.setText(
+            "Put back." if not errs else f"Put back with {len(errs)} problem(s): {errs[0]}"))
 
     def _purge(self):
         b = self._cur()
-        if not b or QMessageBox.question(self, "Delete for good",
-                                         f"Delete “{b['title']}” from the quarantine? It can't be put back after this."
-                                         ) != QMessageBox.Yes:
+        if not b or (quarantine.can_undo(b) and QMessageBox.question(
+                self, "Delete for good", f"Delete “{b['title']}” from the quarantine? It can't be put back after this."
+                ) != QMessageBox.Yes):
             return
-        quarantine.purge(b["id"])
-        self.load()
+        self._run(lambda: quarantine.purge(b["id"]), self._purged)
+
+    def _purged(self, stuck):
+        self.status.setText(f"{stuck} removal(s) hold files in use and stay listed. Try again later." if stuck else "Deleted.")
 
     def _empty(self):
         if QMessageBox.question(self, "Empty quarantine",
                                 "Delete everything in the quarantine for good? Nothing can be put back after this."
                                 ) != QMessageBox.Yes:
             return
-        for b in quarantine.load_index():
-            quarantine.purge(b["id"])
-        self.load()
+        self.status.setText("Emptying the quarantine…")
+        self._run(quarantine.purge_all, self._purged)

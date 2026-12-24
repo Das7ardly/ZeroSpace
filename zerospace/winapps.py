@@ -4,13 +4,15 @@ Everything here is read-only except launch_uninstaller(), which starts the
 app's own uninstaller (same thing Windows Settings does). On non-Windows the
 demo module provides fake data so the UI can be developed and tested.
 """
+import json
 import os
-import sys
 import re
+import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 
-from .paths import IS_WIN, demo_mode
+from .paths import IS_WIN, demo_mode, system_tool
 
 if IS_WIN:
     import ctypes
@@ -22,7 +24,7 @@ RUN_KEYS = [r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"]
 
 
-@dataclass
+@dataclass(eq=False)         # an app is itself, not "any entry with the same fields"
 class App:
     key: str                    # registry path of the uninstall key
     name: str
@@ -70,7 +72,7 @@ def _val(k, name, default=""):
         return default
 
 
-def _install_date(raw, key_handle=None):
+def _install_date(raw):
     raw = str(raw or "").strip()
     if re.fullmatch(r"\d{8}", raw):
         try:
@@ -759,8 +761,6 @@ def list_store_apps(all_packages=False):
         return demo.store_apps()
     if not IS_WIN:
         return []
-    import json
-    import subprocess
     flt = ("$true" if all_packages else
            "-not $_.IsFramework -and -not $_.NonRemovable -and $_.SignatureKind -eq 'Store' -and -not $_.IsResourcePackage")
     ps = ("$ErrorActionPreference='SilentlyContinue'; @(Get-AppxPackage | Where-Object { " + flt + " } | ForEach-Object { "
@@ -768,7 +768,7 @@ def list_store_apps(all_packages=False):
           "[pscustomobject]@{n=$_.Name; f=$_.PackageFullName; p=$_.Publisher; v=[string]$_.Version; l=$_.InstallLocation; t=$t} }) "
           "| ConvertTo-Json -Compress")
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
+        r = subprocess.run([system_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
                            text=True, timeout=60, creationflags=0x08000000, encoding="utf-8", errors="replace")
         data = json.loads(r.stdout or "[]")
     except Exception:
@@ -790,10 +790,16 @@ def list_store_apps(all_packages=False):
     return out
 
 
+def valid_package(name) -> bool:
+    """Package names go into a PowerShell command: only the characters Windows allows."""
+    return bool(re.fullmatch(r"[A-Za-z0-9._~\-]+", name or ""))
+
+
 def store_app_exists(app):
-    import subprocess
+    if not valid_package(app.package):
+        return True
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+        r = subprocess.run([system_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
                             f"if (Get-AppxPackage | Where-Object {{ $_.PackageFullName -eq '{app.package}' }}) {{ 'yes' }}"],
                            capture_output=True, text=True, timeout=60, creationflags=0x08000000)
         return "yes" in (r.stdout or "")
@@ -803,21 +809,20 @@ def store_app_exists(app):
 
 def remove_store_app(app, log=print):
     from . import winsafe
-    why = winsafe.store_refusal(app.package)
+    why = winsafe.store_refusal(app.package) or ("" if valid_package(app.package) else "unexpected package name")
     if why:
         log(f"Refused: {why}.")
         return None
     if demo_mode():
         from . import demo
         return demo.run_uninstaller(app, log)
-    import subprocess
     log(f"Running: Remove-AppxPackage {app.package}")
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+    r = subprocess.run([system_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-Command",
                         f"Remove-AppxPackage -Package '{app.package}' -ErrorAction Stop"],
                        capture_output=True, text=True, timeout=600, creationflags=0x08000000,
                        encoding="utf-8", errors="replace")
     if r.returncode != 0:
-        log((r.stderr or r.stdout or "Remove-AppxPackage failed").strip().splitlines()[0])
+        log(((r.stderr or r.stdout).strip() or "Remove-AppxPackage failed").splitlines()[0])
     return r.returncode
 
 
@@ -863,7 +868,6 @@ def is_admin() -> bool:
 def restart_as_admin(argv) -> bool:
     if not IS_WIN:
         return False
-    import sys
     exe = sys.executable
     if getattr(sys, "frozen", False):        # ZeroSpace.exe: argv[0] is the exe itself
         argv = list(argv[1:])
@@ -884,6 +888,37 @@ if IS_WIN:
                     ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
                     ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
                     ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+
+def _shell_execute(exe, args, verb="open", show=1):
+    """Start a program through the shell, so Windows can show its UAC prompt.
+    Returns (process handle or None, Windows error code or 0)."""
+    try:      # worker threads: ShellExecuteEx wants COM
+        ctypes.windll.ole32.CoInitializeEx(None, 0x2 | 0x4)   # apartment threaded, no OLE1 DDE
+    except OSError:
+        pass
+    k32 = ctypes.windll.kernel32
+    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    sei = SHELLEXECUTEINFOW()
+    sei.cbSize = ctypes.sizeof(sei)
+    sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
+    sei.lpVerb = verb
+    sei.lpFile = exe
+    sei.lpParameters = args
+    sei.nShow = show
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+        return None, ctypes.GetLastError() or 1
+    return sei.hProcess, 0
+
+
+def _exit_code(handle):
+    k32 = ctypes.windll.kernel32
+    code = wintypes.DWORD()
+    k32.GetExitCodeProcess(handle, ctypes.byref(code))
+    k32.CloseHandle(handle)
+    return code.value
 
 
 def installer_type(app: App) -> str:
@@ -973,30 +1008,16 @@ def run_uninstaller(app: App, quiet: bool, log=print):
     sid = steam_app_id(app)
     if sid:
         return _steam_uninstall(app, sid, log)
-    try:
-        ctypes.windll.ole32.CoInitializeEx(None, 0x2 | 0x4)   # apartment threaded, no OLE1 DDE
-    except Exception:
-        pass
-    k32 = ctypes.windll.kernel32
-    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    sei = SHELLEXECUTEINFOW()
-    sei.cbSize = ctypes.sizeof(sei)
-    sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
-    sei.lpVerb = "open"
-    sei.lpFile = exe
-    sei.lpParameters = args
-    sei.nShow = 1
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-        err = ctypes.GetLastError()
+    handle, err = _shell_execute(exe, args)
+    if err:
         log(f"Could not start the uninstaller (Windows error {err}).")
         return None
-    if not sei.hProcess:
+    if not handle:
         log("Uninstaller started (no process handle, cannot wait).")
         return 0
+    k32 = ctypes.windll.kernel32
     k32.GetProcessId.argtypes = [wintypes.HANDLE]
-    root = k32.GetProcessId(sei.hProcess)
+    root = k32.GetProcessId(handle)
     # Inno Setup, NSIS and others copy themselves to %TEMP% and run that copy
     # (_iu14D2N.tmp, Au_.exe…) while the first process exits at once.
     # Follow the whole process tree until every part has finished.
@@ -1006,7 +1027,7 @@ def run_uninstaller(app: App, quiet: bool, log=print):
     t0 = time.monotonic()
     root_done = False
     while time.monotonic() - t0 < 3600:
-        if not root_done and k32.WaitForSingleObject(sei.hProcess, 500) == 0:
+        if not root_done and k32.WaitForSingleObject(handle, 500) == 0:
             root_done = True
         table = _process_table()
         for pid, (ppid, name) in table.items():
@@ -1022,10 +1043,7 @@ def run_uninstaller(app: App, quiet: bool, log=print):
             break
         if root_done:
             time.sleep(0.5)
-    code = wintypes.DWORD()
-    k32.GetExitCodeProcess(sei.hProcess, ctypes.byref(code))
-    k32.CloseHandle(sei.hProcess)
-    return code.value
+    return _exit_code(handle)
 
 
 def run_elevated(exe: str, args: str = "", timeout=600):
@@ -1033,28 +1051,11 @@ def run_elevated(exe: str, args: str = "", timeout=600):
     exit code, or None when the prompt was cancelled or it could not start."""
     if demo_mode():
         return 0
-    try:      # worker threads: ShellExecuteEx wants COM
-        ctypes.windll.ole32.CoInitializeEx(None, 0x2 | 0x4)
-    except Exception:
-        pass
-    k32 = ctypes.windll.kernel32
-    k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    sei = SHELLEXECUTEINFOW()
-    sei.cbSize = ctypes.sizeof(sei)
-    sei.fMask = 0x00000040  # SEE_MASK_NOCLOSEPROCESS
-    sei.lpVerb = "runas"
-    sei.lpFile = exe
-    sei.lpParameters = args
-    sei.nShow = 0
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)) or not sei.hProcess:
+    handle, _ = _shell_execute(exe, args, verb="runas", show=0)
+    if not handle:
         return None
-    k32.WaitForSingleObject(sei.hProcess, int(timeout * 1000))
-    code = wintypes.DWORD()
-    k32.GetExitCodeProcess(sei.hProcess, ctypes.byref(code))
-    k32.CloseHandle(sei.hProcess)
-    return code.value
+    ctypes.windll.kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+    return _exit_code(handle)
 
 
 if IS_WIN:
@@ -1090,9 +1091,8 @@ def _process_table():
 def open_in_explorer(path: str, select=True):
     if not IS_WIN:
         return
-    import subprocess
     if select and os.path.exists(path):
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        subprocess.Popen([system_tool("explorer.exe"), "/select,", os.path.normpath(path)])
     elif os.path.isdir(path):
         os.startfile(path)
 

@@ -5,6 +5,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ZEROSPACE_DEMO"] = "1"
+import _failfast                                                             # noqa: E402
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from zerospace.ui import theme
@@ -12,6 +13,7 @@ from zerospace.ui.main_window import MainWindow
 
 out = sys.argv[1] if len(sys.argv) > 1 else "."
 os.makedirs(out, exist_ok=True)
+_failfast.install()
 app = QApplication(sys.argv)
 theme.apply(app)
 win = MainWindow()

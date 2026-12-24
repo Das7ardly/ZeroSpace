@@ -7,6 +7,7 @@ from ..settings import SETTINGS
 from .theme import C, CONF
 from .widgets import label, hbox, ElidedLabel
 from .leftover_view import LeftoverTree, confirm_remove
+from .workers import FuncWorker, UninstallWorker
 
 STEPS = ["Safety", "Run uninstaller", "Leftovers"]
 
@@ -43,7 +44,7 @@ class UninstallDialog(QDialog):
         self.apps = apps
         self.all_apps = all_apps
         self.scan_only = scan_only
-        self.worker = None
+        self.worker = self.rm = None
         self.results = []
         self.removed = []
         self.changed = False
@@ -73,7 +74,7 @@ class UninstallDialog(QDialog):
         sl = QVBoxLayout(self.p_safe)
         sl.setContentsMargins(0, 6, 0, 0)
         sl.setSpacing(4)
-        gone = [a for a in apps if getattr(a, "orphan", "")]
+        gone = [a for a in apps if a.orphan]
         if gone and not scan_only:
             note = label("<b>" + ", ".join(a.name for a in gone) + "</b> " + ("is" if len(gone) == 1 else "are") +
                          " not installed any more. " + gone[0].orphan + " No uninstaller will be started (it "
@@ -162,6 +163,13 @@ class UninstallDialog(QDialog):
         if scan_only:
             self._start(run_uninstaller=False)
 
+    def reject(self):
+        """Esc and the window's X. Waiting for an uninstaller can be left; a removal can't."""
+        if self.rm and self.rm.isRunning():
+            self.foot_note.setText("Still removing items. This window can be closed when that is done.")
+            return
+        super().reject()
+
     def _note(self, t):
         lb = label(t, "Muted", wrap=True)
         lb.setContentsMargins(26, 0, 0, 6)
@@ -186,13 +194,14 @@ class UninstallDialog(QDialog):
             self.b_cancel.setText("Close")
             self.b_cancel.setEnabled(True)
             self.b_go.setText("Remove selected")
-            self.foot_note.setText("Removed items go to quarantine for 30 days (History tab).")
+            self.foot_note.setText("You choose: quarantine (undo for 30 days) or delete for good.")
             self._update_total()
 
     # ---------------------------------------------------------------- run
     def _go(self):
         if self.step == 0:
-            SETTINGS.restore_point_before_uninstall = self.cb_restore.isChecked() or not self.cb_restore.isEnabled()
+            if self.cb_restore.isEnabled():
+                SETTINGS.restore_point_before_uninstall = self.cb_restore.isChecked()
             if self.cb_quiet.isEnabled() and len(self.apps) == 1:
                 SETTINGS.quiet_uninstall = self.cb_quiet.isChecked()
             SETTINGS.deep_registry = self.cb_deep.isChecked()
@@ -202,7 +211,6 @@ class UninstallDialog(QDialog):
             self._remove()
 
     def _start(self, run_uninstaller):
-        from .workers import UninstallWorker
         self._show(1)
         if not run_uninstaller:
             self.run_label.setText("Looking for leftovers…")
@@ -256,7 +264,6 @@ class UninstallDialog(QDialog):
         how = confirm_remove(self, items) if items else None
         if not how:
             return
-        from .workers import FuncWorker
         title = ("Leftovers of " + ", ".join(a.name for a in self.apps))[:140]
         self.b_go.setEnabled(False)
         self.b_cancel.setEnabled(False)
@@ -273,6 +280,7 @@ class UninstallDialog(QDialog):
         self.changed = True
         if isinstance(batch, Exception):
             self.foot_note.setText(f"Error: {batch}")
+            self._update_total()
             return
         self.tree.show_results()
         failed = [r for r in batch["items"] if not r["done"]]

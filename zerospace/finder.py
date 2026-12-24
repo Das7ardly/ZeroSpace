@@ -3,7 +3,7 @@
 Duplicates are found the safe way:
   1. same size
   2. not the same file twice (hard links share one file ID: skipped)
-  3. same first and last 64 KB
+  3. same samples (start, middle and end; files up to 128 KB completely)
   4. same full content (BLAKE2 hash)
 Cloud placeholders (OneDrive "online only" files) are skipped so scanning never
 downloads them. Windows and Program Files are skipped by default; winsafe
@@ -144,7 +144,7 @@ def _partial(path, size):
             for frac in (0.25, 0.5, 0.75):
                 f.seek(int(size * frac))
                 h.update(f.read(CHUNK))
-        if size > 2 * CHUNK:
+        if size > CHUNK:            # with the start this covers files up to 2 * CHUNK completely
             f.seek(-CHUNK, os.SEEK_END)
             h.update(f.read(CHUNK))
     return h.digest()
@@ -244,3 +244,18 @@ def auto_select(groups, rule="newest"):
 def keeps_one(groups):
     """True when no group has every copy ticked (checked before deleting)."""
     return all(any(not f.checked for f in g.files) for g in groups)
+
+
+def _unchanged(f):
+    try:
+        st = os.stat(f.path)
+        return st.st_size == f.size and st.st_mtime == f.mtime
+    except OSError:
+        return False
+
+
+def kept_copies_ok(groups):
+    """True when every group about to lose copies still has one unticked copy on
+    disk, unchanged since the scan."""
+    return all(any(not f.checked and _unchanged(f) for f in g.files)
+               for g in groups if any(f.checked for f in g.files))

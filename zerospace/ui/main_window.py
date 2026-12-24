@@ -1,7 +1,8 @@
 import os
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QByteArray, QThread, Qt, QTimer
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QStackedWidget,
                                QButtonGroup, QFrame, QLabel, QMessageBox)
 
@@ -9,6 +10,7 @@ from .. import APP_NAME, VERSION, SUBTITLE, winapps
 from ..owners import OwnerIndex
 from ..leftovers import default_roots
 from ..paths import demo_mode
+from ..settings import SETTINGS
 from .brand import logo_pixmap, icon, app_icon
 from .theme import C
 from .widgets import label, ElidedLabel
@@ -30,6 +32,7 @@ class MainWindow(QMainWindow):
         self._place()
         self.apps = []
         self.owners = None
+        self.apps_worker = self.wins_worker = None
 
         central = QWidget()
         root = QHBoxLayout(central)
@@ -112,12 +115,13 @@ class MainWindow(QMainWindow):
 
         self.status_lbl = ElidedLabel("", mode=Qt.ElideMiddle, cap=900)
         self.statusBar().addWidget(self.status_lbl, 1)
-        self.statusBar().addPermanentWidget(label("Removed items stay in quarantine for 30 days  "))
+        self.statusBar().addPermanentWidget(label("Quarantined items can be put back for 30 days  "))
 
         self.space.uninstall_requested.connect(lambda a: a and self.open_uninstall([a]))
         self.space.scanned.connect(self.overview.scanned)
         self.space.scanned.connect(self.home_page.scanned)
         self.overview.scan_requested.connect(self.scan_path)
+        self.overview.selection_changed.connect(self._selection_changed)
         self.overview.open_node.connect(lambda n: (self.go("space"), self.space.select(n, expand=True)))
         self.overview.show_unused.connect(lambda: (self.go("apps"), self.apps_page.set_filter("unused")))
         self.apps_page.uninstall.connect(self.open_uninstall)
@@ -146,6 +150,10 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- apps
     def load_apps(self):
+        if self.apps_worker:                        # an older list must not overwrite the new one
+            self.apps_worker.stop()
+            self.apps_worker.disconnect(self)
+            self.apps_worker.sized.disconnect()
         self.apps_worker = AppsWorker(self)
         self.apps_worker.listed.connect(self._apps_listed)
         self.apps_worker.sized.connect(self.apps_page.app_sized)
@@ -174,14 +182,27 @@ class MainWindow(QMainWindow):
         return None
 
     def measure_wins(self):
+        if self.wins_worker and self.wins_worker.isRunning():
+            return
         self.wins_worker = WinsWorker(self)
         self.wins_worker.step.connect(lambda t: self.overview.sub.setText(f"Measuring {t}…"))
         self.wins_worker.step.connect(self.home_page.measuring)
-        self.wins_worker.done.connect(self.overview.set_wins)
-        self.wins_worker.done.connect(self.home_page.set_wins)        # after Clean up has its rows
-        self.wins_worker.done.connect(self.drives_mini.set_wins)
-        self.wins_worker.done.connect(lambda _: self.space.map.refresh())
+        self.wins_worker.done.connect(self._wins_measured)
         self.wins_worker.start()
+
+    def _wins_measured(self, wins):
+        if isinstance(wins, Exception):
+            self.overview.sub.setText(f"Could not measure: {wins}")
+            self.home_page.measuring("failed, see Clean up")
+            return
+        self.overview.set_wins(wins)
+        self.home_page.set_wins(wins)               # after Clean up has its rows
+        self.drives_mini.refresh()
+        self.space.map.refresh()
+
+    def _selection_changed(self):
+        self.drives_mini.set_freeable(sum(w.size for w in self.overview.selected_wins()))
+        self.home_page.selection_changed()
 
     def open_uninstall(self, apps, scan_only=False):
         if not apps:
@@ -190,6 +211,8 @@ class MainWindow(QMainWindow):
         dlg.exec()
         if dlg.removed:
             self.load_apps()
+        elif dlg.worker and dlg.worker.isRunning():  # closed while waiting: refresh when it ends
+            dlg.worker.finished.connect(self.load_apps)
         if dlg.changed:
             self.history_page.load()
 
@@ -203,9 +226,6 @@ class MainWindow(QMainWindow):
     def _place(self):
         """Fit the window on the screen it opens on; restore the last size and
         position when they still fit (another monitor may be gone)."""
-        from PySide6.QtCore import QByteArray
-        from PySide6.QtGui import QGuiApplication
-        from ..settings import SETTINGS
         scr = QGuiApplication.primaryScreen()
         avail = scr.availableGeometry() if scr else None
         if SETTINGS.window_geometry:
@@ -225,23 +245,20 @@ class MainWindow(QMainWindow):
         self.move(avail.x() + (avail.width() - w) // 2, avail.y() + (avail.height() - h) // 2)
 
     def closeEvent(self, e):
-        from PySide6.QtCore import QThread
         busy = [t for t in self.findChildren(QThread) if t.isRunning() and getattr(t, "critical", False)]
         if busy:
             QMessageBox.information(self, APP_NAME, "ZeroSpace is still removing or restoring items. "
                                                     "Close it when that has finished, so nothing is left half-moved.")
             e.ignore()
             return
+        SETTINGS.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
         try:
-            from ..settings import SETTINGS
-            SETTINGS.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
             SETTINGS.save()
-        except Exception:
-            pass
+        except OSError:
+            pass                    # full or read-only disk: only the window position is lost
+        # only read-only work can still be running here; main.py ends the process
+        # without waiting for it
         for w in self.findChildren(QThread):
             if w.isRunning() and hasattr(w, "stop"):
                 w.stop()
-        for w in self.findChildren(QThread):
-            if w.isRunning():
-                w.wait(2000)
         super().closeEvent(e)

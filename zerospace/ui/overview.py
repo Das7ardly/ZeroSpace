@@ -1,6 +1,4 @@
 import os
-import shutil
-import string
 import time
 
 from PySide6.QtCore import Qt, Signal
@@ -9,13 +7,11 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, Q
 
 from .. import fmt, winapps, quickwins, quarantine
 from ..leftovers import Leftover
-from ..paths import IS_WIN, demo_mode
+from ..drives import list_drives
+from ..paths import demo_mode
 from .theme import C
-from .widgets import Card, label, hbox, StackBar, ElidedLabel, LegendRow, breakable
+from .widgets import HALF_YEAR, Card, label, hbox, StackBar, ElidedLabel, LegendRow, breakable, usage_color
 from .workers import FuncWorker
-
-HALF_YEAR = 183 * 86400
-
 
 class DriveCard(Card):
     def __init__(self, name, path, used, total, on_scan):
@@ -35,8 +31,7 @@ class DriveCard(Card):
         self.lay.addWidget(hbox(head, 8, b))
         self.bar = StackBar(10)
         frac = used / total if total else 0
-        col = C["bad"] if frac > 0.9 else C["warn"] if frac > 0.8 else C["blue"]
-        self.bar.set_parts([(used, col, f"Used {fmt.size(used)}")], total)
+        self.bar.set_parts([(used, usage_color(frac), f"Used {fmt.size(used)}")], total)
         self.lay.addWidget(self.bar)
         self.legend = LegendRow()
         self.legend.set_text(f"{frac * 100:.0f}% used · scan to see what's inside")
@@ -52,11 +47,14 @@ class OverviewPage(QWidget):
     scan_requested = Signal(str)
     open_node = Signal(object)
     show_unused = Signal()
+    selection_changed = Signal()
 
     def __init__(self, main):
         super().__init__()
         self.main = main
         self.wins = []
+        self.measured_at = ""
+        self.ticks = {}              # ticks survive "Measure again"
         self.drive_cards = {}
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 14)
@@ -66,7 +64,7 @@ class OverviewPage(QWidget):
         tl = QVBoxLayout(title)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(2)
-        tl.addWidget(label("Overview", "H1"))
+        tl.addWidget(label("Clean up", "H1"))
         tl.addWidget(self.sub)
         rb = QPushButton("Measure again")
         rb.clicked.connect(self.main.measure_wins)
@@ -98,7 +96,7 @@ class OverviewPage(QWidget):
         self.b_clean = QPushButton("Clean selected")
         self.b_clean.setObjectName("Primary")
         self.b_clean.setEnabled(False)
-        self.b_clean.clicked.connect(self._clean)
+        self.b_clean.clicked.connect(self.clean)
         sel = QWidget()
         sl = QVBoxLayout(sel)
         sl.setContentsMargins(0, 0, 0, 0)
@@ -139,32 +137,18 @@ class OverviewPage(QWidget):
         lay.addLayout(cols, 1)
 
     def _fill_drives(self):
-        items = []
-        if demo_mode():
-            from .. import demo
-            r = demo.build()
-            items.append(("Demo drive (X:)", r, int(289e9), int(476e9)))
-        if IS_WIN:
-            for d in string.ascii_uppercase:
-                p = f"{d}:\\"
-                if os.path.exists(p):
-                    try:
-                        u = shutil.disk_usage(p)
-                    except OSError:
-                        continue
-                    items.append((f"Drive {d}:", p, u.used, u.total))
-        elif not demo_mode():
-            u = shutil.disk_usage("/")
-            items.append(("/", "/", u.used, u.total))
+        items = list_drives()
         per_row = 4 if len(items) <= 4 else 3       # more drives wrap to a second row
-        for i, (n, p, used, total) in enumerate(items):
-            c = DriveCard(n, p, used, total, self.scan_requested.emit)
-            self.drive_cards[p] = c
+        for i, d in enumerate(items):
+            c = DriveCard(d.name if d.name.startswith("Demo") else f"Drive {d.name}", d.path, d.used, d.total,
+                          self.scan_requested.emit)
+            self.drive_cards[d.path] = c
             self.drives.addWidget(c, i // per_row, i % per_row)
 
     # ---------------------------------------------------------------- quick wins
     def set_wins(self, wins):
         self.wins = wins
+        self.measured_at = time.strftime("%H:%M")
         while self.qw_box.count():
             it = self.qw_box.takeAt(0)
             if it.widget():
@@ -176,10 +160,10 @@ class OverviewPage(QWidget):
             rl = QHBoxLayout(row)
             rl.setContentsMargins(2, 8, 4, 8)
             cb = QCheckBox()
-            cb.setChecked(w.action == "clean" and w.default and w.size > 0)
+            cb.setChecked(w.action == "clean" and self.ticks.get(w.key, w.default) and w.size > 0)
             cb.setEnabled(w.action == "clean" and w.size > 0)
-            cb.toggled.connect(self._total)
             cb.win = w
+            cb.toggled.connect(lambda on, key=w.key: (self.ticks.__setitem__(key, on), self._total()))
             if w.action != "clean":
                 cb.setVisible(False)
                 sp = QWidget()
@@ -214,33 +198,28 @@ class OverviewPage(QWidget):
             self.qw_box.addWidget(row)
         self.qw_box.addStretch(1)
         self._total()
-        tot = sum(w.size for w in wins)
-        self.sub.setText(f"{fmt.size(tot)} can be freed · measured "
-                         f"{time.strftime('%H:%M')}")
+
+    def selected_wins(self):
+        """The ticked rows: the one figure Home, the sidebar and this page all show."""
+        boxes = (self.qw_box.itemAt(i).widget() for i in range(self.qw_box.count()))
+        boxes = (w.findChild(QCheckBox) for w in boxes if w)
+        return [cb.win for cb in boxes if cb and cb.isChecked() and cb.win.action == "clean"]
+
+    def is_cleaning(self):
+        return bool(self.cleaner and self.cleaner.isRunning())
 
     def _total(self):
-        t = 0
-        for i in range(self.qw_box.count()):
-            wdg = self.qw_box.itemAt(i).widget()
-            if wdg:
-                cb = wdg.findChild(QCheckBox)
-                if cb and cb.isChecked():
-                    t += cb.win.size
+        t = sum(w.size for w in self.selected_wins())
         self.qw_total.setText(fmt.size(t))
-        self.b_clean.setEnabled(t > 0 and not (self.cleaner and self.cleaner.isRunning()))
+        self.b_clean.setEnabled(t > 0 and not self.is_cleaning())
+        tools = sum(w.size for w in self.wins if w.action != "clean")
+        self.sub.setText(f"{fmt.size(t)} ready to clean"
+                         + (f" · {fmt.size(tools)} more with Windows' own tools" if tools else "")
+                         + f" · measured {self.measured_at}")
+        self.selection_changed.emit()
 
     def _say(self, text):
         self.qw_status.setText(breakable(text))
-
-    def _selected_wins(self):
-        out = []
-        for i in range(self.qw_box.count()):
-            wdg = self.qw_box.itemAt(i).widget()
-            if wdg:
-                cb = wdg.findChild(QCheckBox)
-                if cb and cb.isChecked() and cb.win.action == "clean":
-                    out.append(cb.win)
-        return out
 
     # ---------------------------------------------------------------- cleaning
     WHAT = {
@@ -250,9 +229,9 @@ class OverviewPage(QWidget):
         "browser": "deleted for good. A browser that is open is skipped; sites load a bit slower once",
     }
 
-    def _clean(self):
-        wins = self._selected_wins()
-        if not wins:
+    def clean(self):
+        wins = self.selected_wins()
+        if not wins or self.is_cleaning():
             return
         inst = next((w for w in wins if w.key == "installers"), None)
         lines = []
@@ -283,7 +262,6 @@ class OverviewPage(QWidget):
         titles = {w.key: w.title for w in wins}
 
         def job(progress):
-            from ..paths import demo_mode
             res = quickwins.clean(keys + (["installers"] if inst and demo_mode() else []), sizes, progress)
             if inst and not demo_mode():
                 progress("Old installers…")

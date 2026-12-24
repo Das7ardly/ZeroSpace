@@ -2,7 +2,7 @@
 import json
 from dataclasses import dataclass, asdict, fields
 
-from .paths import data_dir
+from .paths import data_dir, write_text_atomic
 
 
 @dataclass
@@ -21,11 +21,13 @@ class Settings:
             raw = json.loads((data_dir() / "settings.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cls()
+        if not isinstance(raw, dict):
+            return cls()
         names = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in raw.items() if k in names})
 
     def save(self):
-        (data_dir() / "settings.json").write_text(json.dumps(asdict(self), indent=1), encoding="utf-8")
+        write_text_atomic(data_dir() / "settings.json", json.dumps(asdict(self), indent=1))
 
 
 SETTINGS = Settings.load()

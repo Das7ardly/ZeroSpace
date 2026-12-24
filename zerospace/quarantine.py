@@ -10,14 +10,18 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import sys
+import threading
 import time
 import uuid
 
-from .paths import IS_WIN, demo_mode, data_dir
+from .paths import IS_WIN, demo_mode, data_dir, system_tool, write_text_atomic
 from . import winsafe
 
 KEEP_DAYS = 30
+_index_lock = threading.RLock()        # removals, cleaning and undo run in their own threads
 NO_WINDOW = 0x08000000
 
 
@@ -32,16 +36,35 @@ def _index_path():
 
 
 def load_index():
-    try:
-        return json.loads(_index_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    with _index_lock:
+        try:
+            return json.loads(_index_path().read_text(encoding="utf-8"))
+        except OSError:
+            return []
+        except ValueError:
+            # it says where every quarantined item belongs: keep it, never write over it
+            os.replace(_index_path(), qdir() / f"index.damaged-{int(time.time())}.json")
+            return []
 
 
 def _save_index(items):
-    tmp = _index_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps(items, indent=1, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, _index_path())
+    with _index_lock:
+        write_text_atomic(_index_path(), json.dumps(items, indent=1, ensure_ascii=False))
+
+
+def _store_batch(batch):
+    """Add a batch to History, or update it when it is already there."""
+    with _index_lock:
+        idx = [b for b in load_index() if b["id"] != batch["id"]]
+        _save_index([batch] + idx)
+
+
+def _new_batch(title, permanent):
+    bid = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    bdir = os.path.join(str(qdir()), bid)
+    os.makedirs(bdir, exist_ok=True)
+    return {"id": bid, "title": title, "time": time.time(), "dir": bdir, "items": [], "permanent": permanent,
+            "size": 0, "count": 0, "restored": False}
 
 
 # ---------------------------------------------------------------- safety
@@ -146,11 +169,14 @@ def _move_tree(src, dst, errors):
             os.rmdir(dirpath)
         except OSError:
             pass
+    if not errors and os.path.exists(src):
+        errors.append(f"{src}: some folders in it could not be moved")
 
 
 def _run(cmd):
     if demo_mode():
         return 0, ""
+    cmd = [system_tool(cmd[0] + ".exe")] + cmd[1:]
     r = subprocess.run(cmd, capture_output=True, text=True, creationflags=NO_WINDOW if IS_WIN else 0,
                        encoding="utf-8", errors="replace")
     return r.returncode, (r.stderr or r.stdout or "").strip()
@@ -191,10 +217,10 @@ def _space_refusal(lo, bdir):
 # ---------------------------------------------------------------- remove one
 def _delete_tree(path, errors):
     """Delete for good. Read-only files are made writable first; files in use stay."""
-    import stat
-    import sys
-
     def retry(func, p, exc):
+        if func not in (os.unlink, os.remove, os.rmdir):      # listing or opening failed: a retry deletes nothing
+            errors.append(f"{p}: {getattr(exc, 'strerror', None) or exc}")
+            return
         try:
             os.chmod(p, stat.S_IWRITE)
             func(p)
@@ -210,6 +236,8 @@ def _delete_tree(path, errors):
             os.remove(path)
         except OSError:
             retry(os.remove, path, None)
+    if not errors and os.path.lexists(path):
+        errors.append(f"{path}: still there")
 
 
 def _remove_item(lo, bdir, i, permanent=False, installed=()):
@@ -229,9 +257,9 @@ def _remove_item(lo, bdir, i, permanent=False, installed=()):
         if permanent:
             _delete_tree(lo.path, errors)
             rec["deleted"] = True
-            if errors:
-                gone = not os.path.exists(lo.path)
-                return rec, ("" if gone else f"{len(errors)} file(s) are in use or need administrator rights and were kept.")
+            if errors and os.path.lexists(lo.path):
+                rec["size"] = max(lo.size - _folder_size(lo.path), 0)       # only what was really freed
+                return rec, f"{len(errors)} file(s) are in use or need administrator rights and were kept."
             return rec, ""
         dst = os.path.join(bdir, f"{i:03d}", os.path.basename(lo.path.rstrip("\\/")) or "item")
         why = _space_refusal(lo, bdir)
@@ -241,6 +269,7 @@ def _remove_item(lo, bdir, i, permanent=False, installed=()):
         rec["stored"] = dst
         if errors:
             rec["partial"] = len(errors)
+            rec["size"] = max(lo.size - _folder_size(lo.path), 0)
             moved = os.path.exists(dst)
             msg = f"{len(errors)} file(s) are in use or need administrator rights and were kept."
             if not moved:
@@ -379,11 +408,9 @@ def remove(items, title, progress=None, permanent=False, restore_point=False, lo
     are in the batch (needs admin). Sets lo.result on each item.
     Returns the batch record (also saved in the History index)."""
     log = log or (lambda m: None)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    bid = f"{stamp}-{uuid.uuid4().hex[:6]}"
-    bdir = os.path.join(str(qdir()), bid)
-    os.makedirs(bdir, exist_ok=True)
-    records = []
+    batch = _new_batch(title, permanent)
+    bdir, records = batch["dir"], batch["items"]
+    last_save = time.monotonic()
     reg_kinds = ("registry", "regvalue", "service")
     too_many = winsafe.batch_refusal(sum(1 for lo in items if lo.kind in reg_kinds))
     installed = []
@@ -416,36 +443,35 @@ def remove(items, title, progress=None, permanent=False, restore_point=False, lo
         rec["done"] = not err or err.endswith("were kept.") or err == "Already gone."
         lo.result = err or ("Deleted" if rec.get("deleted") else "In quarantine")
         records.append(rec)
-    done = [r for r in records if r["done"] and (r.get("stored") or r.get("deleted"))]
-    batch = {"id": bid, "title": title, "time": time.time(), "dir": bdir, "items": records, "permanent": permanent,
-             "size": sum(r.get("size") or 0 for r in done), "count": len(done), "restored": False}
-    idx = load_index()
-    idx.insert(0, batch)
-    _save_index(idx)
+        _count(batch)
+        # save as it goes: after a crash or power cut, History still knows what was moved
+        if time.monotonic() - last_save > 1.0:
+            _store_batch(batch)
+            last_save = time.monotonic()
+    _store_batch(batch)
     return batch
+
+
+def _count(batch):
+    done = [r for r in batch["items"] if r["done"] and (r.get("stored") or r.get("deleted"))]
+    batch["size"] = sum(r.get("size") or 0 for r in done)
+    batch["count"] = len(done)
 
 
 def record(title, records, permanent=True):
     """Add a History entry for work done outside remove() (Quick wins cleaning,
     hibernation). records: dicts with kind, path, size and done/deleted/stored."""
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    bid = f"{stamp}-{uuid.uuid4().hex[:6]}"
-    bdir = os.path.join(str(qdir()), bid)
-    os.makedirs(bdir, exist_ok=True)
+    batch = _new_batch(title, permanent)
     done = [r for r in records if r.get("done")]
-    batch = {"id": bid, "title": title, "time": time.time(), "dir": bdir, "items": records, "permanent": permanent,
-             "size": sum(r.get("size") or 0 for r in done), "count": len(done), "restored": False}
-    idx = load_index()
-    idx.insert(0, batch)
-    _save_index(idx)
+    batch.update(items=records, size=sum(r.get("size") or 0 for r in done), count=len(done))
+    _store_batch(batch)
     return batch
 
 
 # ---------------------------------------------------------------- restore / purge
 def restore(batch_id):
     """Put everything from a batch back. Returns list of error strings."""
-    idx = load_index()
-    batch = next((b for b in idx if b["id"] == batch_id), None)
+    batch = next((b for b in load_index() if b["id"] == batch_id), None)
     if not batch:
         return ["Not found in History."]
     errors = []
@@ -513,34 +539,48 @@ def restore(batch_id):
         except Exception as ex:
             errors.append(f"{rec['path']}: {ex}")
     batch["restored"] = all(r.get("back") or not r.get("done") or not r.get("stored") for r in batch["items"])
-    _save_index(idx)
+    with _index_lock:           # History may have changed while files were moving back
+        _save_index([batch if b["id"] == batch_id else b for b in load_index()])
     if batch["restored"]:
         shutil.rmtree(batch["dir"], ignore_errors=True)
     return errors
 
 
-def purge(batch_id):
-    idx = load_index()
-    keep = []
-    for b in idx:
-        if b["id"] == batch_id:
-            shutil.rmtree(b["dir"], ignore_errors=True)
+def can_undo(batch):
+    """True while something in this batch can still be put back."""
+    return not batch.get("restored") and any(r.get("done") and r.get("stored") and not r.get("back")
+                                             for r in batch["items"])
+
+
+def _purge_where(match):
+    """Delete the stored files of matching batches and drop them from History. A
+    batch whose files can't all be deleted stays listed. Returns how many stayed."""
+    gone, stuck = set(), 0
+    for b in [b for b in load_index() if match(b)]:
+        errors = []
+        if os.path.isdir(b["dir"]):
+            _delete_tree(b["dir"], errors)
+        if errors:
+            stuck += 1
         else:
-            keep.append(b)
-    _save_index(keep)
+            gone.add(b["id"])
+    if gone:
+        with _index_lock:
+            _save_index([b for b in load_index() if b["id"] not in gone])
+    return stuck
+
+
+def purge(batch_id):
+    return _purge_where(lambda b: b["id"] == batch_id)
+
+
+def purge_all():
+    return _purge_where(lambda b: True)
 
 
 def purge_old(days=KEEP_DAYS):
     cutoff = time.time() - days * 86400
-    idx = load_index()
-    keep = []
-    for b in idx:
-        if b["time"] < cutoff:
-            shutil.rmtree(b["dir"], ignore_errors=True)
-        else:
-            keep.append(b)
-    if len(keep) != len(idx):
-        _save_index(keep)
+    return _purge_where(lambda b: b["time"] < cutoff)
 
 
 def total_size():

@@ -123,6 +123,7 @@ class _More:
     kind = "more"
     is_dir = False
     children = None
+    parent = None
 
     def __init__(self, nodes):
         self.nodes = nodes
@@ -147,6 +148,7 @@ class BubbleMap(QWidget):
         self.hover = None
         self.items = []          # (node, x, y, r) in widget pixels
         self.badges = {}
+        self._packed = (None, [])
         self._t = 1.0
         self.anim = QVariantAnimation(self, startValue=0.0, endValue=1.0, duration=320,
                                       easingCurve=QEasingCurve.OutCubic)
@@ -195,7 +197,9 @@ class BubbleMap(QWidget):
         radii = [max(math.sqrt(c.size / top), 0.16) for c in shown]
         order = sorted(range(len(shown)), key=lambda i: -radii[i])
         rs = [radii[i] for i in order]
-        cs = pack(rs)
+        if self._packed[0] != rs:                    # resizing keeps the same arrangement
+            self._packed = (rs, pack(rs))
+        cs = self._packed[1]
         x0 = min(x - r for (x, _), r in zip(cs, rs))
         x1 = max(x + r for (x, _), r in zip(cs, rs))
         y0 = min(y - r for (_, y), r in zip(cs, rs))
@@ -214,7 +218,10 @@ class BubbleMap(QWidget):
 
     # ----------------------------------------------------------- paint
     def paintEvent(self, e):
-        p = QPainter(self)
+        with QPainter(self) as p:          # ended even if painting fails, or Qt crashes on exit
+            self._paint(p)
+
+    def _paint(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         if not self.items:
             p.setPen(QColor(C["dim"]))
@@ -342,7 +349,7 @@ class MapView(QWidget):
         lay.setSpacing(0)
         self.bubbles = BubbleMap(color_fn, wins_fn)
         self.tiles = Treemap(color_fn)
-        style = getattr(SETTINGS, "map_style", "bubbles")
+        style = SETTINGS.map_style
         self.seg = segmented([("bubbles", "Bubbles"), ("tiles", "Tiles")], style, self.set_style)
         self.hint = label("", "Dim")
         lay.addWidget(hbox(self.hint, None, self.seg, margins=(10, 8, 10, 0)))
@@ -358,7 +365,7 @@ class MapView(QWidget):
     def set_style(self, key, save=True):
         self.stack.setCurrentWidget(self.bubbles if key == "bubbles" else self.tiles)
         self.hint.setText("Bigger bubble, more space" if key == "bubbles" else "Tile area = size")
-        if save and hasattr(SETTINGS, "map_style"):
+        if save:
             SETTINGS.map_style = key
             SETTINGS.save()
 

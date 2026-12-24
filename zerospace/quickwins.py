@@ -13,7 +13,6 @@ Hibernation is a Windows setting: powercfg /h off, undo in History.
 """
 import glob
 import os
-import shutil
 import stat
 import subprocess
 import time
@@ -388,10 +387,3 @@ def set_hibernation(on: bool):
     if code == 0:
         return True, ""
     return False, msg or "powercfg failed"
-
-
-def disk_free(path):
-    try:
-        return shutil.disk_usage(path).free
-    except OSError:
-        return 0

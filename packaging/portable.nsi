@@ -1,7 +1,7 @@
 Unicode true
 Target amd64-unicode
 !ifndef VERSION
-  !define VERSION "0.4.7"
+  !define VERSION "0.0.0"
 !endif
 !ifndef SRC
   !define SRC "dist\ZeroSpace"
@@ -20,7 +20,7 @@ VIAddVersionKey "CompanyName" "ASHKELAD"
 VIAddVersionKey "FileDescription" "ZeroSpace portable (unpacks to a folder)"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 Kikka / ASHKELAD"
-DirText "ZeroSpace Portable unpacks to this folder. Nothing is installed and nothing is written to the registry. Run ZeroSpace.exe from there."
+DirText "ZeroSpace Portable unpacks to this folder. Nothing is installed. Run ZeroSpace.exe from there. Settings, history and the quarantine are kept in %LOCALAPPDATA%\ZeroSpace."
 Page directory
 Page instfiles
 Section

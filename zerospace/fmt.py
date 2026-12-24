@@ -1,5 +1,6 @@
 """Formatting and file categories. Qt-free."""
 import time
+from functools import lru_cache
 
 KB, MB, GB, TB = 1000, 1000 ** 2, 1000 ** 3, 1000 ** 4
 
@@ -72,6 +73,11 @@ for _key, (_label, _exts) in CATEGORIES.items():
     for _e in _exts.split():
         EXT.setdefault(_e, _key)
 SYSTEM_FILES = {"pagefile.sys", "hiberfil.sys", "swapfile.sys", "memory.dmp"}
+
+
+@lru_cache(maxsize=4096)
+def _ext_category(ext):
+    return EXT.get(ext.lower(), "other")
 
 
 def category(name: str) -> str:

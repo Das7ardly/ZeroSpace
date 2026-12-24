@@ -1,15 +1,15 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0,4,7, 0), prodvers=(0,4,7, 0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  ffi=FixedFileInfo(filevers=(1,0,0, 0), prodvers=(1,0,0, 0), mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
       StringStruct('CompanyName', 'ASHKELAD'),
       StringStruct('FileDescription', 'ZeroSpace - disk space and uninstaller'),
-      StringStruct('FileVersion', '0.4.7'),
+      StringStruct('FileVersion', '1.0.0'),
       StringStruct('InternalName', 'ZeroSpace'),
       StringStruct('LegalCopyright', 'Copyright (c) 2026 Kikka / ASHKELAD'),
       StringStruct('OriginalFilename', 'ZeroSpace.exe'),
       StringStruct('ProductName', 'ZeroSpace'),
-      StringStruct('ProductVersion', '0.4.7')])]),
+      StringStruct('ProductVersion', '1.0.0')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
   ]
 )

@@ -3,24 +3,19 @@ the Quick wins clean of the Clean up page), a small bubble map of the last
 scan, and four cards that lead to the other pages. It never deletes anything
 itself."""
 import math
-import os
-import shutil
-import string
 import time
 
-from PySide6.QtCore import Qt, QPointF, QRectF, QTimer
+from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import QColor, QPainter, QLinearGradient, QRadialGradient, QPainterPath, QPen
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QPushButton, QLabel,
                                QStackedLayout, QSizePolicy)
 
 from .. import fmt
-from ..paths import IS_WIN, demo_mode
+from ..drives import list_drives
 from .brand import icon
 from .theme import C, contrast
-from .widgets import label, hbox, StackBar, ElidedLabel
+from .widgets import HALF_YEAR, label, hbox, StackBar, ElidedLabel, usage_color
 from .bubblemap import BubbleMap
-
-HALF_YEAR = 183 * 86400
 
 # card gradients (top, bottom); white text must stay readable on the light end
 GRADS = {
@@ -33,27 +28,6 @@ for _top, _bottom in GRADS.values():
     assert contrast("#ffffff", _top) >= 4.5, "card text contrast"
 
 
-def drive_list():
-    """[(name, path, used, total)] like the Clean up page shows them."""
-    items = []
-    if demo_mode():
-        from .. import demo
-        items.append(("Demo drive (X:)", demo.root(), int(289e9), int(476e9)))
-    if IS_WIN:
-        for d in string.ascii_uppercase:
-            p = f"{d}:\\"
-            if os.path.exists(p):
-                try:
-                    u = shutil.disk_usage(p)
-                except OSError:
-                    continue
-                items.append((f"{d}:", p, u.used, u.total))
-    elif not demo_mode():
-        u = shutil.disk_usage("/")
-        items.append(("/", "/", u.used, u.total))
-    return items
-
-
 def split_size(n):
     """'28.4 GB' -> ('28.4', 'GB')"""
     s = fmt.size(n)
@@ -61,38 +35,23 @@ def split_size(n):
     return num, unit
 
 
-class _Drift:
-    """One slow clock shared by the glowing cards; ticks only while Home is visible."""
-
-    def __init__(self, owner):
-        self.t = 0.0
-        self.cards = []
-        self.timer = QTimer(owner)
-        self.timer.setInterval(50)
-        self.timer.timeout.connect(self._tick)
-
-    def _tick(self):
-        self.t += 0.05
-        for c in self.cards:
-            c.update()
-
-
 class GlowCard(QFrame):
-    """Rounded card painted with a gradient and two soft drifting blobs."""
+    """Rounded card painted with a gradient and two soft glows."""
 
-    def __init__(self, top, bottom, drift, seed=0.0, glass=False, parent=None):
+    def __init__(self, top, bottom, seed=0.0, glass=False, parent=None):
         super().__init__(parent)
         self.top, self.bottom = QColor(top), QColor(bottom)
-        self.drift = drift
         self.seed = seed
         self.glass = glass
-        drift.cards.append(self)
         self.lay = QVBoxLayout(self)
         self.lay.setContentsMargins(20, 18, 20, 16)
         self.lay.setSpacing(6)
 
     def paintEvent(self, e):
-        p = QPainter(self)
+        with QPainter(self) as p:          # ended even if painting fails, or Qt crashes on exit
+            self._paint(p)
+
+    def _paint(self, p):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         clip = QPainterPath()
@@ -102,7 +61,7 @@ class GlowCard(QFrame):
         g.setColorAt(0, self.top)
         g.setColorAt(1, self.bottom)
         p.fillRect(r, g)
-        t = self.drift.t + self.seed
+        t = self.seed                      # each card has its glows in a different place
         for k, (fx, fy, fr, col, a) in enumerate(self._blobs()):
             cx = r.width() * (fx + 0.06 * math.sin(t * 0.7 + k * 2.1))
             cy = r.height() * (fy + 0.08 * math.cos(t * 0.5 + k * 1.3))
@@ -150,9 +109,9 @@ def _white(text, pt=None, bold=False, alpha=1.0):
 
 
 class StatCard(GlowCard):
-    def __init__(self, key, title, ic, button, on_click, drift, seed):
+    def __init__(self, key, title, ic, button, on_click, seed):
         top, bottom = GRADS[key]
-        super().__init__(top, bottom, drift, seed)
+        super().__init__(top, bottom, seed)
         self.setMinimumHeight(190)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # four equal columns
         head = QHBoxLayout()
@@ -196,7 +155,6 @@ class HomePage(QWidget):
         self.wins = []
         self.apps = []
         self.result = None
-        self.drift = _Drift(self)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
@@ -206,7 +164,7 @@ class HomePage(QWidget):
         top.setSpacing(14)
 
         # ---- hero: what can go now
-        self.hero = GlowCard(C["surface"], C["bg"], self.drift, glass=True)
+        self.hero = GlowCard(C["surface"], C["bg"], glass=True)
         h = self.hero.lay
         h.setContentsMargins(26, 22, 26, 20)
         self.chip = label("● MEASURING…", "Muted")
@@ -297,20 +255,18 @@ class HomePage(QWidget):
         # ---- four cards
         grid = QGridLayout()
         grid.setSpacing(14)
-        self.c_clean = StatCard("clean", "Clean up", "broom", "Review", lambda: self.main.go("home"), self.drift, 0.0)
-        self.c_space = StatCard("space", "Disk space", "space", "Map it", self._scan_system, self.drift, 1.7)
-        self.c_apps = StatCard("apps", "Apps", "apps", "Review", self._apps, self.drift, 3.1)
-        self.c_find = StatCard("find", "Big files", "search", "Find", lambda: self.main.go("find"), self.drift, 4.4)
+        self.c_clean = StatCard("clean", "Clean up", "broom", "Review", lambda: self.main.go("home"), 0.0)
+        self.c_space = StatCard("space", "Disk space", "space", "Map it", self._scan_system, 1.7)
+        self.c_apps = StatCard("apps", "Apps", "apps", "Review", self._apps, 3.1)
+        self.c_find = StatCard("find", "Big files", "search", "Find", lambda: self.main.go("find"), 4.4)
         for i, c in enumerate((self.c_clean, self.c_space, self.c_apps, self.c_find)):
             grid.addWidget(c, 0, i)
             grid.setColumnStretch(i, 1)
         lay.addLayout(grid, 4)
 
-        drives = drive_list()
-        self.system = drives[0] if drives else None
+        self.refresh_drives()
         if self.system:
-            self.b_scan.setText(f"Scan {self.system[0]}")
-        self._fill_space()
+            self.b_scan.setText(f"Scan {self.system.name}")
         self.c_apps.set("–", "", "Reading installed apps…")
         self.c_find.set("–", "", "Scan a drive to find the biggest files")
         self.c_clean.set("–", "", "Measuring…")
@@ -318,12 +274,7 @@ class HomePage(QWidget):
     # ----------------------------------------------------------- visibility
     def showEvent(self, e):
         self._refresh_hero()
-        self.drift.timer.start()
         super().showEvent(e)
-
-    def hideEvent(self, e):
-        self.drift.timer.stop()
-        super().hideEvent(e)
 
     # ----------------------------------------------------------- data in
     def measuring(self, text):
@@ -333,12 +284,8 @@ class HomePage(QWidget):
         self.wins = wins
         self.chip.setText(f"<span style='color:{C['accent_hi']}'>●</span>  MEASURED · {time.strftime('%H:%M')}")
         self.chip.setTextFormat(Qt.RichText)
-        tot = sum(w.size for w in wins if w.action == "clean")
-        n, u = split_size(tot)
-        other = sum(w.size for w in wins if w.action != "clean")
-        self.c_clean.set(n, u, "Temp files, crash dumps, caches, Recycle Bin, old installers"
-                         + (f" · {fmt.size(other)} more with Windows' own tools" if other else ""))
         self._refresh_hero()
+        self.refresh_drives()
         self.mini.refresh()
 
     def scanned(self, res):
@@ -367,13 +314,13 @@ class HomePage(QWidget):
                    if unused else "You opened all of them in the last 6 months")
         self.c_apps.set(str(len(apps)), "apps", sub)
 
+    def selection_changed(self):
+        self._refresh_hero()
+
     # ----------------------------------------------------------- hero
     def _selected(self):
         """What Clean up would clean right now (its ticked rows)."""
-        try:
-            return self.main.overview._selected_wins()
-        except Exception:
-            return [w for w in self.wins if w.action == "clean" and w.default and w.size > 0]
+        return self.main.overview.selected_wins()
 
     def _refresh_hero(self):
         sel = self._selected()
@@ -383,7 +330,10 @@ class HomePage(QWidget):
         n, u = split_size(tot)
         self.h_num.setText(n)
         self.h_unit.setText(u)
-        busy = bool(getattr(self.main.overview, "cleaner", None) and self.main.overview.cleaner.isRunning())
+        other = sum(w.size for w in self.wins if w.action != "clean")
+        self.c_clean.set(n, u, "ticked on Clean up"
+                         + (f" · {fmt.size(other)} more with Windows' own tools" if other else ""))
+        busy = self.main.overview.is_cleaning()
         self.b_clean.setEnabled(tot > 0 and not busy)
         self.b_clean.setText("Cleaning…" if busy else f"Clean  {fmt.size(tot)}")
         files = sum(w.count for w in sel)
@@ -392,9 +342,9 @@ class HomePage(QWidget):
 
     def _clean(self):
         ov = self.main.overview
-        before = getattr(ov, "cleaner", None)
-        ov._clean()                              # same confirmation, same rules
-        w = getattr(ov, "cleaner", None)
+        before = ov.cleaner
+        ov.clean()                               # same confirmation, same rules
+        w = ov.cleaner
         if w is not None and w is not before and w.isRunning():
             self.h_status.setVisible(True)
             self.h_status.setText("Cleaning…")
@@ -410,18 +360,19 @@ class HomePage(QWidget):
         self._refresh_hero()
 
     # ----------------------------------------------------------- cards
-    def _fill_space(self):
+    def refresh_drives(self):
+        drives = list_drives()
+        self.system = drives[0] if drives else None
         if not self.system:
             self.c_space.set("–", "", "No drive found")
             return
-        name, path, used, total = self.system
-        n, u = split_size(total - used)
-        self.c_space.set(n, u, f"free of {fmt.size(total)} on {name} · {used / total * 100:.0f}% used"
-                         if total else "")
+        d = self.system
+        n, u = split_size(d.free)
+        self.c_space.set(n, u, f"free of {fmt.size(d.total)} on {d.name} · {d.used_share * 100:.0f}% used")
 
     def _scan_system(self):
         if self.system:
-            self.main.scan_path(self.system[1])
+            self.main.scan_path(self.system.path)
         else:
             self.main.go("space")
 
@@ -437,7 +388,7 @@ class HomePage(QWidget):
 
 
 class DrivesMini(QFrame):
-    """Sidebar box: every drive with a thin bar, plus what can be freed."""
+    """Sidebar box: every local drive with a thin bar, plus what can be freed."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -445,29 +396,34 @@ class DrivesMini(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 9, 10, 9)
         lay.setSpacing(4)
-        for name, path, used, total in drive_list()[:4]:
-            short = name.replace("Demo drive ", "").strip("()") if name.startswith("Demo") else name
+        self.rows = {}
+        for d in list_drives()[:4]:
             top = QHBoxLayout()
-            nm = label(short)
+            nm = label(d.name.replace("Demo drive ", "").strip("()"))
             nm.setStyleSheet("font-weight:600;font-size:9pt")
-            sz = label(f"{fmt.size(used)} / {fmt.size(total)}", "Dim")
+            sz = label("", "Dim")
             sz.setStyleSheet(f"color:{C['dim']};font-size:8pt")
             top.addWidget(nm)
             top.addStretch(1)
             top.addWidget(sz)
             lay.addLayout(top)
             bar = StackBar(5)
-            frac = used / total if total else 0
-            col = C["bad"] if frac > 0.9 else C["warn"] if frac > 0.8 else C["blue"]
-            bar.set_parts([(used, col, f"{frac * 100:.0f}% used")], total)
             lay.addWidget(bar)
             lay.addSpacing(3)
+            self.rows[d.path] = (sz, bar)
         self.note = label("", "Dim", wrap=True)
         self.note.setStyleSheet(f"color:{C['muted']};font-size:8pt")
         lay.addWidget(self.note)
         self.note.setVisible(False)
+        self.refresh()
 
-    def set_wins(self, wins):
-        tot = sum(w.size for w in wins if w.action == "clean")
-        self.note.setText(f"{fmt.size(tot)} can be freed now" if tot else "")
-        self.note.setVisible(bool(tot))
+    def refresh(self):
+        for d in list_drives():
+            if d.path in self.rows:
+                sz, bar = self.rows[d.path]
+                sz.setText(f"{fmt.size(d.used)} / {fmt.size(d.total)}")
+                bar.set_parts([(d.used, usage_color(d.used_share), f"{d.used_share * 100:.0f}% used")], d.total)
+
+    def set_freeable(self, size):
+        self.note.setText(f"{fmt.size(size)} ready to clean" if size else "")
+        self.note.setVisible(bool(size))

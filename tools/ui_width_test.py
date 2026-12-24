@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ZEROSPACE_DEMO"] = "1"
 os.environ.setdefault("ZEROSPACE_DATA_DIR", tempfile.mkdtemp(prefix="zsw-"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import _failfast                                                             # noqa: E402
 from PySide6.QtCore import QTimer                                   # noqa: E402
 from PySide6.QtWidgets import QApplication                         # noqa: E402
 from zerospace import fmt                                           # noqa: E402
@@ -18,6 +19,7 @@ from zerospace.ui.overview import DriveCard                         # noqa: E402
 LIMIT = int(os.environ.get("ZS_WIDTH_LIMIT", "1024"))
 out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/zsw"
 os.makedirs(out, exist_ok=True)
+_failfast.install()
 app = QApplication(sys.argv)
 theme.apply(app)
 win = MainWindow()

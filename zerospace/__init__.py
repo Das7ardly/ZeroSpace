@@ -1,5 +1,3 @@
 APP_NAME = "ZeroSpace"
-VERSION = "0.4.7"
+VERSION = "1.0.0"
 SUBTITLE = "ASHKELAD toolkit"
-# Every removal goes through winsafe: quarantine (undo 30 days) or delete for good.
-PREVIEW = False

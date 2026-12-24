@@ -57,10 +57,13 @@ class AppsWorker(QThread):
 
 class WinsWorker(QThread):
     step = Signal(str)
-    done = Signal(list)
+    done = Signal(object)        # [Win], or the exception that stopped it
 
     def run(self):
-        self.done.emit(quickwins.measure(progress=self.step.emit))
+        try:
+            self.done.emit(quickwins.measure(progress=self.step.emit))
+        except Exception as ex:          # one unreadable folder must not leave "Measuring…" up forever
+            self.done.emit(ex)
 
 
 class UninstallWorker(QThread):

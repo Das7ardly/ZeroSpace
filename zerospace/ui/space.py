@@ -1,5 +1,4 @@
 import os
-import string
 
 from PySide6.QtCore import Qt, QAbstractItemModel, QModelIndex, Signal
 from PySide6.QtGui import QColor
@@ -10,11 +9,14 @@ from PySide6.QtWidgets import (QCheckBox, QWidget, QVBoxLayout, QHBoxLayout, QCo
 from .. import fmt, winapps, winsafe, quarantine
 from ..leftovers import Leftover
 from ..settings import SETTINGS
-from ..paths import IS_WIN, demo_mode
+from ..drives import list_drives
+from ..paths import demo_mode
 from .brand import swatch
 from .theme import C
 from .widgets import Card, label, BarDelegate, segmented, hbox, ElidedLabel, Breadcrumb, LegendRow
 from .bubblemap import MapView
+from .leftover_view import confirm_remove
+from .workers import FuncWorker, ScanWorker
 
 COLS = ["Name", "Size", "On disk", "% of parent", "Files", "Modified", "Belongs to"]
 
@@ -24,6 +26,8 @@ class TreeModel(QAbstractItemModel):
         super().__init__()
         self.page = page
         self.root = None
+        self.bold = QApplication.font()
+        self.bold.setBold(True)
 
     def set_root(self, root):
         self.beginResetModel()
@@ -110,9 +114,7 @@ class TreeModel(QAbstractItemModel):
             if c in (2, 4, 5) or n.kind == "group":
                 return QColor(C["muted"])
         elif role == Qt.FontRole and c == 1:
-            f = QApplication.font()
-            f.setBold(True)
-            return f
+            return self.bold
         elif role == Qt.TextAlignmentRole and c in (1, 2, 4):
             return int(Qt.AlignRight | Qt.AlignVCenter)
         elif role == Qt.ToolTipRole and c == 0:
@@ -210,7 +212,7 @@ class SpacePage(QWidget):
         self.tree.customContextMenuRequested.connect(self._menu)
         h = self.tree.header()
         h.setStretchLastSection(True)
-        for i, w in enumerate((220, 72, 72, 124, 60, 80, 140)):
+        for i, w in enumerate((210, 76, 76, 124, 60, 96, 140)):
             h.resizeSection(i, w)
         self.tree.selectionModel().currentChanged.connect(self._tree_current)
         tcard.lay.addWidget(self.tree)
@@ -240,21 +242,9 @@ class SpacePage(QWidget):
     # ---------------------------------------------------------------- targets
     def _fill_targets(self):
         self.target.clear()
-        if demo_mode():
-            from .. import demo
-            self.target.addItem("Demo drive (X:)", demo.build())
-        if IS_WIN:
-            import shutil
-            for d in string.ascii_uppercase:
-                p = f"{d}:\\"
-                if os.path.exists(p):
-                    try:
-                        u = shutil.disk_usage(p)
-                        self.target.addItem(f"{d}:  {fmt.size(u.used)} used of {fmt.size(u.total)}", p)
-                    except OSError:
-                        pass
-        elif not demo_mode():
-            self.target.addItem("/", "/")
+        for d in list_drives(network=True):
+            self.target.addItem(f"{d.name}  network drive" if d.network else d.name if d.name.startswith("Demo")
+                                else f"{d.name}  {fmt.size(d.used)} used of {fmt.size(d.total)}", d.path)
         self.target.addItem(os.path.expanduser("~"), os.path.expanduser("~"))
 
     def choose_folder(self):
@@ -272,7 +262,6 @@ class SpacePage(QWidget):
         self.start_scan(self.target.currentData())
 
     def start_scan(self, path):
-        from .workers import ScanWorker
         if self.worker and self.worker.isRunning():
             return
         self.scan_btn.setText("Stop")
@@ -294,7 +283,7 @@ class SpacePage(QWidget):
         self.scan_btn.setObjectName("Primary")
         self.scan_btn.setStyle(self.scan_btn.style())
         self.result = res
-        self.exact = getattr(res, "exact", False)
+        self.exact = res.exact
         self.tree.setColumnHidden(2, not self.exact)
         self.model.set_root(res.root)
         self.top_btn.setEnabled(bool(res.top_files))
@@ -498,8 +487,6 @@ class SpacePage(QWidget):
         if why:
             QMessageBox.information(self, "Delete", why)
             return
-        from .leftover_view import confirm_remove
-        from .workers import FuncWorker
         a = self.owner_of(n)
         if a and QMessageBox.warning(
                 self, "Delete", f"{n.path()}\n\nbelongs to {a.name}. Deleting it can break the app or make it "
@@ -526,7 +513,8 @@ class SpacePage(QWidget):
         res = item.result
         gone = res in ("In quarantine", "Deleted", "Already gone.") or not os.path.exists(n.path())
         if gone:
-            self._drop_node(n)
+            if self._in_scan(n):            # another scan may have finished meanwhile
+                self._drop_node(n)
             verb = "Deleted" if batch.get("permanent") else "Moved to quarantine (undo in History):"
             self.status.setText(f"{verb} {n.name}, {fmt.size(n.size)}.")
         elif res.endswith("were kept."):
@@ -536,6 +524,13 @@ class SpacePage(QWidget):
             self.status.setText(f"{n.name}: {res}")
             self._fill_detail()
         self.main.history_page.load()
+
+    def _in_scan(self, n):
+        while n.parent is not None:
+            if n not in n.parent.children:
+                return False
+            n = n.parent
+        return n is self.model.root
 
     def _drop_node(self, n):
         p = n.parent

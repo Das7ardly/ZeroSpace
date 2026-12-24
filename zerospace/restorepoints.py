@@ -6,11 +6,12 @@ All of them need administrator rights.
 """
 import json
 import os
+import re
 import subprocess
 import time
 from dataclasses import dataclass
 
-from .paths import IS_WIN, demo_mode, data_dir
+from .paths import IS_WIN, demo_mode, data_dir, system_tool
 
 SR_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore"
 TYPES = {0: "App installed", 1: "App uninstalled", 7: "Windows Update", 10: "Driver installed",
@@ -33,16 +34,23 @@ class RestorePoint:
         return self.description.lower().startswith("zerospace")
 
 
+def ps_quote(text):
+    """Text as a PowerShell string that is never read as code. App names come from
+    the registry, where any program can write them. PowerShell also accepts
+    typographic quotes as string ends, so those become plain ones first."""
+    text = re.sub("[\u2018\u2019\u201a\u201b]", "'", str(text))
+    return "'" + text.replace("'", "''") + "'"
+
+
 def _ps(script, timeout=180):
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    r = subprocess.run([system_tool("powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                         "-Command", script], capture_output=True, text=True, timeout=timeout,
                        creationflags=0x08000000, encoding="utf-8", errors="replace")
     return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
 
 
-def _last_line(s):
-    lines = [x for x in (s or "").splitlines() if x.strip()]
-    return lines[0].strip() if lines else ""
+def _first_line(s):
+    return next((x.strip() for x in (s or "").splitlines() if x.strip()), "")
 
 
 # ---------------------------------------------------------------- demo store
@@ -86,7 +94,7 @@ def list_points():
     except Exception as ex:
         return [], str(ex)
     if code != 0:
-        return [], _last_line(err) or "Could not read restore points."
+        return [], _first_line(err) or "Could not read restore points."
     if not out:
         return [], ""
     data = json.loads(out)
@@ -120,7 +128,7 @@ def allow_many_per_day(enable=True):
 
 
 def create(description, kind="MODIFY_SETTINGS", allow_multiple=True, log=print):
-    description = description.replace('"', "'")[:200]
+    description = " ".join(description.split())[:200]
     if demo_mode():
         pts = _demo_load()
         pts.append({"seq": max([p["seq"] for p in pts] + [0]) + 1, "description": description,
@@ -135,13 +143,13 @@ def create(description, kind="MODIFY_SETTINGS", allow_multiple=True, log=print):
         allow_many_per_day(True)
     before = {p.seq for p in list_points()[0]}
     try:
-        code, out, err = _ps(f'Checkpoint-Computer -Description "{description}" -RestorePointType {kind} '
+        code, out, err = _ps(f'Checkpoint-Computer -Description {ps_quote(description)} -RestorePointType {kind} '
                              f'-ErrorAction Stop -WarningAction Continue 3>&1', 240)
     except Exception as ex:
         log(f"Restore point failed: {ex}")
         return False
     if code != 0:
-        msg = _last_line(err) or _last_line(out)
+        msg = _first_line(err) or _first_line(out)
         if "disabled" in msg.lower() or "0x80042306" in msg or "service" in msg.lower():
             msg += " System Protection is probably off for C:. Turn it on in the Restore points tab."
         log("Restore point failed: " + msg)
@@ -181,7 +189,7 @@ def restore(seq):
         code, out, err = _ps(f"Restore-Computer -RestorePoint {int(seq)} -Confirm:$false -ErrorAction Stop", 120)
     except Exception as ex:
         return str(ex)
-    return "" if code == 0 else (_last_line(err) or "Restore failed.")
+    return "" if code == 0 else (_first_line(err) or "Restore failed.")
 
 
 def enable_protection(drive=None):
@@ -193,7 +201,7 @@ def enable_protection(drive=None):
     except Exception as ex:
         return str(ex)
     if code != 0:
-        return _last_line(err) or "Could not turn on System Protection."
+        return _first_line(err) or "Could not turn on System Protection."
     # give it some space: 8% of the drive
     _ps(f'vssadmin resize shadowstorage /for={drive.rstrip(chr(92))} /on={drive.rstrip(chr(92))} /maxsize=8%', 60)
     return ""
@@ -201,4 +209,4 @@ def enable_protection(drive=None):
 
 def open_windows_ui():
     if IS_WIN and not demo_mode():
-        subprocess.Popen(["rstrui.exe"], creationflags=0x08000000)
+        subprocess.Popen([system_tool("rstrui.exe")], creationflags=0x08000000)

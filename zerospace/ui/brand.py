@@ -1,4 +1,6 @@
 """Logo and line icons drawn in code (colours from theme.C)."""
+from functools import lru_cache
+
 from PySide6.QtCore import Qt, QRectF, QPointF
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QFont
 
@@ -96,13 +98,8 @@ def icon(name, color=None, size=18):
     return QIcon(pm)
 
 
-_avatar_cache = {}
-
-
+@lru_cache(maxsize=1024)
 def avatar(text, color, size=28):
-    key = (text, color, size)
-    if key in _avatar_cache:
-        return _avatar_cache[key]
     pm = QPixmap(size * 2, size * 2)
     pm.setDevicePixelRatio(2)
     pm.fill(Qt.transparent)
@@ -118,11 +115,10 @@ def avatar(text, color, size=28):
     p.setPen(QColor("#ffffff"))
     p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, text)
     p.end()
-    ic = QIcon(pm)
-    _avatar_cache[key] = ic
-    return ic
+    return QIcon(pm)
 
 
+@lru_cache(maxsize=128)
 def swatch(color, size=10):
     pm = QPixmap(size * 2, size * 2)
     pm.setDevicePixelRatio(2)

@@ -13,14 +13,13 @@ from .. import fmt, winapps
 from ..paths import IS_WIN
 from .brand import avatar
 from .theme import C
-from .widgets import Card, label, hbox, breakable, FlowLayout
+from .widgets import HALF_YEAR, Card, admin_banner, label, hbox, breakable, FlowLayout
 
 AV_COLORS = ["#5b8def", "#a874e0", "#e3a33b", "#3fa7a0", "#d9669b", "#49B265", "#e07b3b", "#7a838c", "#45b3be"]
 FILTERS = [("all", "All"), ("unused", "Not used 6+ months"), ("large", "Larger than 1 GB"),
            ("startup", "Runs at startup"), ("store", "Store apps"), ("user", "Installed for you only"),
            ("broken", "Not installed any more")]
 COLS = ["", "App", "Size", "Installed", "Last used", "Startup", "Type"]
-HALF_YEAR = 183 * 86400
 
 
 def initials(name):
@@ -90,11 +89,11 @@ class AppsModel(QAbstractTableModel):
             return Qt.Checked if a.checked else Qt.Unchecked
         if role == Qt.DisplayRole:
             if c == 1:
-                if getattr(a, "orphan", ""):
+                if a.orphan:
                     return f"{a.name}\nNot installed any more · only the list entry is left"
                 return f"{a.name}\n{a.publisher or 'Unknown publisher'}{' · ' + a.version if a.version else ''}"
             if c == 2:
-                if getattr(a, "orphan", "") and a.size <= 0:
+                if a.orphan and a.size <= 0:
                     return "entry only"
                 if a.size < 0 and a.folder:
                     return "measuring…"
@@ -114,7 +113,7 @@ class AppsModel(QAbstractTableModel):
         if role == Qt.ForegroundRole:
             if c == 4 and a.last_used and time.time() - a.last_used > HALF_YEAR:
                 return QColor(C["warn"])
-            if c == 1 and getattr(a, "orphan", ""):
+            if c == 1 and a.orphan:
                 return QColor(C["warn"])
             if c in (3, 4, 5, 6) or (c == 2 and a.size < 0):
                 return QColor(C["muted"])
@@ -130,7 +129,7 @@ class AppsModel(QAbstractTableModel):
             if c == 5 and a.startup:
                 return "\n".join(f"{w}: {n}" for w, n, *_ in a.startup)
             if c == 1:
-                return getattr(a, "orphan", "") or a.folder or "Install folder unknown"
+                return a.orphan or a.folder or "Install folder unknown"
         if role == Qt.TextAlignmentRole and c == 2:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.UserRole:          # sort keys
@@ -174,7 +173,7 @@ class Proxy(QSortFilterProxyModel):
         if mode == "user":
             return a.scope == "Current user" and not a.store
         if mode == "broken":
-            return bool(getattr(a, "orphan", ""))
+            return bool(a.orphan)
         return True
 
     def filterAcceptsRow(self, row, parent):
@@ -215,17 +214,8 @@ class AppsPage(QWidget):
         tl.addWidget(self.sub)
         lay.addWidget(hbox(title, None, self.search, self.sort))
 
-        self.admin_bar = QFrame()
-        self.admin_bar.setObjectName("Banner")
-        ab = QHBoxLayout(self.admin_bar)
-        ab.setContentsMargins(12, 8, 10, 8)
-        ab.addWidget(label("Not running as administrator: “last used” stays empty and some leftovers in "
-                           "all-users places can't be checked.", wrap=True), 1)
-        rb = QPushButton("Restart as administrator")
-        rb.clicked.connect(self.main.restart_admin)
-        ab.addWidget(rb)
-        self.admin_bar.setVisible(not winapps.is_admin() and IS_WIN)
-        lay.addWidget(self.admin_bar)
+        lay.addWidget(admin_banner(main, "Not running as administrator: “last used” stays empty and some leftovers "
+                                         "in all-users places can't be checked."))
 
         chips = QWidget()
         cl = FlowLayout(chips, spacing=6)
@@ -362,16 +352,6 @@ class AppsPage(QWidget):
         self.model.dataChanged.emit(self.model.index(0, 0), self.model.index(len(self.apps) - 1, 0))
         self._batch()
 
-    def select_app(self, app):
-        if app not in self.apps:
-            return
-        self.set_filter("all")
-        self.search.clear()
-        src = self.model.index(self.apps.index(app), 1)
-        idx = self.proxy.mapFromSource(src)
-        self.table.selectRow(idx.row())
-        self.table.scrollTo(idx)
-
     def _current(self, cur, prev):
         if not cur.isValid():
             return
@@ -471,7 +451,7 @@ class AppsPage(QWidget):
                     "steam": "Steam (uninstalls inside Steam)"}.get(itype, "own uninstaller") + \
                 (", silent mode available" if winapps.can_be_silent(a) else "")
         html = "<table width='100%' cellspacing=0>"
-        if getattr(a, "orphan", ""):
+        if a.orphan:
             html += row("Status", html_escape(a.orphan), C["warn"])
         html += head("Space") + row("On disk", size) + row("Registry says", reg)
         inst = fmt.date(a.installed) or "unknown"
@@ -496,4 +476,4 @@ class AppsPage(QWidget):
         html += "</table>"
         self.p_rows.setText(html)
         self.b_open.setEnabled(bool(a.folder))
-        self.b_un.setText("Remove leftover entry" if getattr(a, "orphan", "") else "Uninstall")
+        self.b_un.setText("Remove leftover entry" if a.orphan else "Uninstall")

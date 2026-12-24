@@ -8,20 +8,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ZEROSPACE_DEMO"] = "1"
 os.environ.setdefault("ZEROSPACE_DATA_DIR", tempfile.mkdtemp(prefix="zsui-"))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import _failfast                                                             # noqa: E402
 from PySide6.QtCore import QTimer                                            # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox                      # noqa: E402
 from zerospace.ui import theme                                               # noqa: E402
 from zerospace.ui.main_window import MainWindow                              # noqa: E402
-import zerospace.ui.leftover_view as LV                                      # noqa: E402
+import zerospace.ui.space as SP                                              # noqa: E402
 
 out = sys.argv[1] if len(sys.argv) > 1 else "/tmp/zsui"
 os.makedirs(out, exist_ok=True)
+_failfast.install()
 app = QApplication(sys.argv)
 theme.apply(app)
 QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Yes)
 QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
-LV.confirm_remove = lambda parent, items, what="": "quarantine"
+SP.confirm_remove = lambda parent, items, what="": "quarantine"
 _exec = QMessageBox.exec
 QMessageBox.exec = lambda self: self.buttons() and self.buttons()[0].click() if self.buttons() else 0
 win = MainWindow()
@@ -52,11 +54,11 @@ def s1():
     shot("1-overview")
     if not ov.b_clean.isEnabled():
         fail("Clean selected is disabled")
-    sel = ov._selected_wins()
+    sel = ov.selected_wins()
     log.append(f"selected: {[w.key for w in sel]}")
     if any(w.action != "clean" for w in sel):
         fail("action rows must not be part of Clean selected")
-    ov._clean()
+    ov.clean()
     wait(lambda: ov.cleaner and not ov.cleaner.isRunning() and ov.b_clean.text() == "Clean selected", s2)
 
 
