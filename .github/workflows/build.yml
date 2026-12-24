@@ -1,6 +1,7 @@
 name: Test and build
 # Every push: tests on Windows, then the installer and portable exe as a download.
-# A tag like v1.0.0: the same, then both files are published as a release.
+# A tag like v1.0.0 (pushed, or made with a release on the website): the same, then
+# both files are attached to that release.
 on:
   push:
     branches: [main]
@@ -44,5 +45,8 @@ jobs:
         run: |
           python tools/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
           (cd release && sha256sum *.exe > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt \
-            --title "ZeroSpace ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "ZeroSpace ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          fi
+          gh release edit "$GITHUB_REF_NAME" --notes-file notes.md      # also when it was made on the website
+          gh release upload "$GITHUB_REF_NAME" release/*.exe release/SHA256SUMS.txt --clobber
