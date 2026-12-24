@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
-# Every check: unit tests, UI tests on fake data, pyflakes. Stops at the first failure.
-# Run from the project root. Never touches real files, apps or the registry.
-set -euo pipefail
+# Every check: pyflakes, unit tests, UI tests on fake data. Runs all of them, then
+# reports. Logs and screenshots go to the folder given as the first argument.
+# Never touches real files, apps or the registry.
+set -uo pipefail
 cd "$(dirname "$0")/.."
 PY="${PYTHON:-python3}"
 OUT="${1:-$(mktemp -d)}"
+mkdir -p "$OUT"
 export QT_QPA_PLATFORM=offscreen PYTHONUTF8=1
-"$PY" -m pyflakes main.py zerospace tests tools
+failed=()
+
+run() {   # run <name> <python arguments...>
+  local name="$1"; shift
+  if ZEROSPACE_DATA_DIR="$(mktemp -d)" "$PY" "$@" > "$OUT/$name.log" 2>&1; then
+    echo "ok      $name"
+  else
+    echo "FAILED  $name"; tail -40 "$OUT/$name.log"; failed+=("$name")
+  fi
+}
+
+run pyflakes -m pyflakes main.py zerospace tests tools
 for t in tests/test_*.py; do
   name="$(basename "$t" .py)"
-  ZEROSPACE_DATA_DIR="$(mktemp -d)" "$PY" -m "tests.$name" > "$OUT/$name.log" 2>&1 \
-    || { cat "$OUT/$name.log"; echo "FAILED: $name"; exit 1; }
-  echo "ok  $name"
+  run "$name" -m "tests.$name"
 done
 for name in ui_test_home ui_test_042 ui_test_046 ui_width_test; do
-  ZEROSPACE_DEMO=1 ZEROSPACE_DATA_DIR="$(mktemp -d)" "$PY" "tools/$name.py" "$OUT/$name" > "$OUT/$name.log" 2>&1 \
-    || { cat "$OUT/$name.log"; echo "FAILED: $name"; exit 1; }
-  echo "ok  $name"
+  run "$name" "tools/$name.py" "$OUT/$name"
 done
+if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
 echo "all checks passed, screenshots in $OUT"
