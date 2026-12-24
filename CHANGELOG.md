@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+**New**
+- Fast scan: whole NTFS drives are read from the drive's own file table (like WizTree does) instead of opening every folder. ZeroSpace falls back to the normal scan for single folders, other file systems and network drives.
+- What grew: next to Bubbles and Tiles on Disk space. Compares a scan with an earlier one and shows which folders and files grew or shrank by 100 MB or more. Home shows the total and the biggest grower.
+
+**Changed**
+- With "Exact sizes", files that Windows keeps under two names are counted in their usual folder (System32) and not in WinSxS.
+- Stopping a fast scan keeps the previous result on screen.
+
 ## 1.0.0 (24.12.2026)
 
 First public release.

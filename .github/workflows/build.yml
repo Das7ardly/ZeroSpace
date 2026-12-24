@@ -1,10 +1,10 @@
 name: Test and build
-# Every push: tests on Windows, then the installer and portable exe as a download.
+# Every push to main or a version branch: tests on Windows, then the installer and portable exe as a download.
 # A tag like v1.0.0 (pushed, or made with a release on the website): the same, then
 # both files are attached to that release.
 on:
   push:
-    branches: [main]
+    branches: [main, "v*"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -22,8 +22,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt pyinstaller pyflakes
+      - name: Fast scan helper
+        run: cargo build --release --locked --manifest-path native/Cargo.toml
       - name: Tests
         shell: bash
+        env:
+          ZS_NEED_FASTSCAN: "1"
         run: tools/run_tests.sh screenshots
       - name: Build
         shell: pwsh

@@ -313,7 +313,7 @@ def segmented(options, current, on_change):
         b.clicked.connect(lambda _=False, k=key: on_change(k))
         grp.addButton(b)
         lay.addWidget(b)
-    w._group = grp
+    w.group = grp
     return w
 
 

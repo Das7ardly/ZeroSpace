@@ -23,6 +23,11 @@ def data_dir() -> Path:
     return p
 
 
+def resource_path(rel: str) -> Path:
+    """A file that ships with the program (packed exe) or lies in the source folder."""
+    return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent)) / rel
+
+
 def system_tool(name: str) -> str:
     """Full path of one of Windows' own programs. ZeroSpace runs as administrator,
     so it must never pick up a file of the same name from another folder."""

@@ -81,7 +81,8 @@ class Node:
 
 
 class ScanResult:
-    def __init__(self, root, top_files, seconds, cancelled, errors, exact=False, hardlink_bytes=0, hidden=0):
+    def __init__(self, root, top_files, seconds, cancelled, errors, exact=False, hardlink_bytes=0, hidden=0,
+                 method="walk"):
         self.root = root
         self.top_files = top_files      # list of (size, path, mtime) largest first
         self.seconds = seconds
@@ -90,6 +91,8 @@ class ScanResult:
         self.exact = exact                      # sizes on disk were measured
         self.hardlink_bytes = hardlink_bytes    # counted once instead of several times
         self.hidden = hidden                    # space Windows does not let a scan see
+        self.method = method                    # walk: folder by folder | table: fastscan.py
+        self.earlier = []                       # times of earlier scans to compare with (scanhistory.py)
 
 
 def _is_link(entry) -> bool:
@@ -138,6 +141,33 @@ def allocated(path, size, attrs, cluster):
         if low != 0xFFFFFFFF or ctypes.GetLastError() == 0:
             size = (high.value << 32) + low
     return -(-size // cluster) * cluster
+
+
+def add_hidden(res, root_path):
+    """Whole drive scanned with exact sizes: what the scan could not see (NTFS metadata,
+    shadow copies, System Volume Information, folders without access) becomes one item."""
+    root = res.root
+    is_drive = len(root_path.rstrip("\\/")) <= 2 or root_path == "/"
+    if not res.exact or res.cancelled or not is_drive:
+        return
+    try:
+        used = shutil.disk_usage(root_path).used
+    except OSError:
+        return
+    hidden = used - root.alloc
+    if hidden <= max(used * 0.002, 64 * 1024 ** 2):
+        return
+    h = Node("[System, metadata and no-access areas]", root, "group")
+    h.size = h.alloc = hidden
+    h.cats = "system"
+    root.children.append(h)
+    root.size += hidden
+    root.alloc += hidden
+    root.cats["system"] = root.cats.get("system", 0) + hidden
+    root.children.sort(key=lambda c: c.size, reverse=True)
+    for i, c in enumerate(root.children):
+        c.row = i
+    res.hidden = hidden
 
 
 def scan(root_path, progress=None, cancel=None, big_file=BIG_FILE, exact=False):
@@ -269,29 +299,9 @@ def scan(root_path, progress=None, cancel=None, big_file=BIG_FILE, exact=False):
         for i, c in enumerate(n.children):
             c.row = i
 
-    hidden = 0
-    used = 0
-    is_drive = len(root_path.rstrip("\\/")) <= 2 or root_path == "/"
-    if exact and not cancelled and is_drive:
-        # whole drive: what the scan could not see (NTFS metadata, shadow copies,
-        # System Volume Information, folders without access) is shown as one item
-        try:
-            used = shutil.disk_usage(root_path).used
-            hidden = used - root.alloc
-        except OSError:
-            hidden = 0
-        if hidden > max(used * 0.002, 64 * 1024 ** 2):
-            h = Node("[System, metadata and no-access areas]", root, "group")
-            h.size = h.alloc = hidden
-            h.cats = "system"
-            root.children.append(h)
-            root.size += hidden
-            root.alloc += hidden
-            root.cats["system"] = root.cats.get("system", 0) + hidden
-            root.children.sort(key=lambda c: c.size, reverse=True)
-            for i, c in enumerate(root.children):
-                c.row = i
     if progress:
         progress(files_seen, dirs_seen, bytes_seen, "")
     top = sorted(heap, reverse=True)
-    return ScanResult(root, top, time.monotonic() - t0, cancelled, errors, exact, hardlink_bytes, max(hidden, 0))
+    res = ScanResult(root, top, time.monotonic() - t0, cancelled, errors, exact, hardlink_bytes)
+    add_hidden(res, root_path)
+    return res

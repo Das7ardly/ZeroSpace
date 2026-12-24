@@ -1,5 +1,5 @@
 # Build ZeroSpace on Windows: exe, installer and portable exe into release\.
-# Needs Python 3.12 with requirements.txt and pyinstaller, and NSIS (makensis).
+# Needs Python 3.12 with requirements.txt and pyinstaller, Rust (cargo) and NSIS (makensis).
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
@@ -9,8 +9,10 @@ $version = python -c "import zerospace; print(zerospace.VERSION)"; Check "versio
 if (-not (Select-String -Path packaging\version_info.txt -SimpleMatch "'$version'" -Quiet)) {
     throw "packaging\version_info.txt is not at $version"
 }
+cargo build --release --locked --manifest-path native\Cargo.toml; Check "fast scan helper"
 python -m PyInstaller --noconfirm --clean packaging\zerospace.spec; Check "PyInstaller"
 $dist = Resolve-Path dist\ZeroSpace
+if (-not (Test-Path "$dist\_internal\zs-mft.exe")) { throw "the fast scan helper is not in the build" }
 
 # the built exe must open every page and end by itself
 $smoke = Join-Path (Get-Location) "build\smoke"

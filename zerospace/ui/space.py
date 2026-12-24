@@ -179,7 +179,8 @@ class SpacePage(QWidget):
         self.cb_exact = QCheckBox("Exact sizes")
         self.cb_exact.setChecked(SETTINGS.exact_sizes)
         self.cb_exact.setToolTip("Like WizTree: hard-linked Windows files (WinSxS) are counted once and the real size "
-                                 "on disk is measured (compression, cluster size). A bit slower on the Windows folder.")
+                                 "on disk is measured (compression, cluster size). Whole NTFS drives are read from "
+                                 "their file table and take seconds either way.")
         self.cb_exact.toggled.connect(lambda on: (setattr(SETTINGS, "exact_sizes", on), SETTINGS.save()))
         self.top_btn = QPushButton("Largest files")
         self.top_btn.setEnabled(False)
@@ -226,6 +227,7 @@ class SpacePage(QWidget):
         self.map = MapView(self.color, lambda: self.main.overview.wins)
         self.map.clicked.connect(lambda n: self.select(n, expand=True))
         self.map.activated.connect(self._activate)
+        self.map.changes.picked.connect(self._pick_change)
         mcard.lay.addWidget(self.map)
         rl.addWidget(mcard, 1)
         self.detail = Card()
@@ -270,6 +272,7 @@ class SpacePage(QWidget):
         self.status.setText(f"Scanning {path}…")
         self.worker = ScanWorker(path, self, exact=self.cb_exact.isChecked())
         self.worker.progress.connect(self._progress)
+        self.worker.table_progress.connect(self._table_progress)
         self.worker.done.connect(self._done)
         self.worker.start()
 
@@ -278,10 +281,24 @@ class SpacePage(QWidget):
         self.status.setText(f"{fmt.count(files)} files · {fmt.size(b)} · {short}")
         self.main.set_status(f"Scanning: {fmt.count(files)} files, {fmt.size(b)}")
 
+    def _table_progress(self, done, total):
+        self.status.setText(f"Reading the drive's file table: {done / total * 100:.0f}%" if total else "Reading…")
+        self.main.set_status(self.status.text())
+
+    def _pick_change(self, path):
+        n = self.result.root.find(path)
+        if n is None:                          # deleted since: show the folder it was in
+            n = self.result.root.find(os.path.dirname(path))
+        self.select(n, expand=True)
+
     def _done(self, res):
         self.scan_btn.setText("Scan")
         self.scan_btn.setObjectName("Primary")
         self.scan_btn.setStyle(self.scan_btn.style())
+        if res.cancelled and res.method == "table":     # nothing to show: keep the scan that was there
+            self.status.setText("Stopped.")
+            self.main.set_status("Scan stopped")
+            return
         self.result = res
         self.exact = res.exact
         self.tree.setColumnHidden(2, not self.exact)
@@ -303,6 +320,7 @@ class SpacePage(QWidget):
         self.tree.expand(self.model.index_for(res.root))
         if first is not res.root:
             self.tree.expand(self.model.index_for(first))
+        self.map.changes.set_result(res)
         self.scanned.emit(res)
 
     # ---------------------------------------------------------------- colours / owners

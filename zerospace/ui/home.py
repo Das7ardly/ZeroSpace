@@ -3,6 +3,7 @@ the Quick wins clean of the Clean up page), a small bubble map of the last
 scan, and four cards that lead to the other pages. It never deletes anything
 itself."""
 import math
+import os
 import time
 
 from PySide6.QtCore import Qt, QPointF, QRectF
@@ -10,12 +11,13 @@ from PySide6.QtGui import QColor, QPainter, QLinearGradient, QRadialGradient, QP
 from PySide6.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QGridLayout, QPushButton, QLabel,
                                QStackedLayout, QSizePolicy)
 
-from .. import fmt
+from .. import fmt, scanhistory
 from ..drives import list_drives
 from .brand import icon
 from .theme import C, contrast
 from .widgets import HALF_YEAR, label, hbox, StackBar, ElidedLabel, usage_color
 from .bubblemap import BubbleMap
+from .changes_view import signed
 
 # card gradients (top, bottom); white text must stay readable on the light end
 GRADS = {
@@ -155,6 +157,7 @@ class HomePage(QWidget):
         self.wins = []
         self.apps = []
         self.result = None
+        self.growth = ""
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
@@ -301,6 +304,23 @@ class HomePage(QWidget):
             self.c_find.set(n, u, f"in the 10 biggest files · {len(big)} files over 1 GB")
         else:
             self.c_find.set("0", "", "No big files in this scan")
+        self.growth = self._growth_line(res)
+        self.refresh_drives()
+
+    def _growth_line(self, res):
+        """'+12.3 GB since 20.12.2026, mostly Videos' for the drive on the card."""
+        if not self.system or os.path.normcase(res.root.path()) != os.path.normcase(self.system.path):
+            return self.growth
+        when = scanhistory.best(res.earlier)
+        old = scanhistory.load(res, when) if when else None
+        if old is None:
+            return ""
+        changes = scanhistory.compare(old.sizes, scanhistory.sizes(res))
+        grew = [c for c in changes if c.delta > 0]
+        if not grew:
+            return f"nothing grew much since {fmt.date(when)}"
+        net = sum(c.delta for c in changes)
+        return (f"{signed(net)} since {fmt.date(when)}, most growth in {scanhistory.deepest(grew[0]).path[-1]}")
 
     def apps_ready(self, apps):
         self.apps = apps
@@ -368,7 +388,8 @@ class HomePage(QWidget):
             return
         d = self.system
         n, u = split_size(d.free)
-        self.c_space.set(n, u, f"free of {fmt.size(d.total)} on {d.name} · {d.used_share * 100:.0f}% used")
+        self.c_space.set(n, u, f"free of {fmt.size(d.total)} on {d.name} · "
+                         + (self.growth or f"{d.used_share * 100:.0f}% used"))
 
     def _scan_system(self):
         if self.system:

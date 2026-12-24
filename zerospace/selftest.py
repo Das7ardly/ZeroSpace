@@ -91,7 +91,7 @@ def selftest(win, app, out):
         win.go("find")
         fp = win.finder_page
         fp.set_mode("dups")
-        fp.seg._group.buttons()[1].setChecked(True)
+        fp.seg.group.buttons()[1].setChecked(True)
         fp.min_size.setCurrentIndex(1)
         fp.toggle()
         wait_until(lambda: fp.scan_btn.text() == "Scan", lambda: (fp._auto(), shot("12-duplicates"), s_large()), 600)
@@ -99,7 +99,7 @@ def selftest(win, app, out):
     def s_large():
         fp = win.finder_page
         fp.set_mode("large")
-        fp.seg._group.buttons()[0].setChecked(True)
+        fp.seg.group.buttons()[0].setChecked(True)
         fp.min_size.setCurrentIndex(0)
         fp.toggle()
         wait_until(lambda: fp.scan_btn.text() == "Scan", lambda: (shot("13-large-files"), os._exit(0)), 600)

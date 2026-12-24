@@ -1,11 +1,12 @@
 """Background threads. Core modules are Qt-free; these only wrap them."""
 from PySide6.QtCore import QThread, Signal
 
-from .. import scanner, winapps, quickwins, leftovers
+from .. import fastscan, scanhistory, scanner, winapps, quickwins, leftovers
 
 
 class ScanWorker(QThread):
     progress = Signal(int, int, object, str)   # files, dirs, bytes, path
+    table_progress = Signal(int, int)          # file table records read, in all
     done = Signal(object)                      # ScanResult
 
     def __init__(self, path, parent=None, exact=False):
@@ -18,8 +19,15 @@ class ScanWorker(QThread):
         self._stop = True
 
     def run(self):
-        res = scanner.scan(self.path, progress=lambda f, d, b, p: self.progress.emit(f, d, b, p),
-                           cancel=lambda: self._stop, exact=self.exact)
+        res = fastscan.scan(self.path, progress=self.table_progress.emit, cancel=lambda: self._stop, exact=self.exact)
+        if res is None:                        # one folder, not NTFS, or no administrator rights
+            res = scanner.scan(self.path, progress=self.progress.emit, cancel=lambda: self._stop, exact=self.exact)
+        if not res.cancelled:
+            try:
+                res.earlier = scanhistory.earlier(res)
+                scanhistory.save(res)
+            except OSError:
+                pass                           # disk full: the scan itself is fine
         self.done.emit(res)
 
 

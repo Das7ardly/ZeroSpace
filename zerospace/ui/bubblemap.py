@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QStackedLayout, QToolTip
 from .. import fmt
 from ..paths import demo_mode
 from ..settings import SETTINGS
+from .changes_view import ChangesView
 from .theme import C
 from .widgets import segmented, hbox, label, Treemap
 
@@ -338,7 +339,7 @@ class BubbleMap(QWidget):
 
 
 class MapView(QWidget):
-    """Bubbles or tiles behind one switch; drop-in for Treemap on the Disk space page."""
+    """Bubbles, tiles or what grew behind one switch, on the Disk space page."""
     clicked = Signal(object)
     activated = Signal(object)
 
@@ -350,12 +351,14 @@ class MapView(QWidget):
         self.bubbles = BubbleMap(color_fn, wins_fn)
         self.tiles = Treemap(color_fn)
         style = SETTINGS.map_style
-        self.seg = segmented([("bubbles", "Bubbles"), ("tiles", "Tiles")], style, self.set_style)
+        self.seg = segmented([("bubbles", "Bubbles"), ("tiles", "Tiles"), ("grew", "What grew")], style, self.set_style)
         self.hint = label("", "Dim")
         lay.addWidget(hbox(self.hint, None, self.seg, margins=(10, 8, 10, 0)))
         self.stack = QStackedLayout()
         self.stack.addWidget(self.bubbles)
         self.stack.addWidget(self.tiles)
+        self.changes = ChangesView()
+        self.stack.addWidget(self.changes)
         lay.addLayout(self.stack, 1)
         for m in (self.bubbles, self.tiles):
             m.clicked.connect(self.clicked)
@@ -363,9 +366,12 @@ class MapView(QWidget):
         self.set_style(style, save=False)
 
     def set_style(self, key, save=True):
-        self.stack.setCurrentWidget(self.bubbles if key == "bubbles" else self.tiles)
-        self.hint.setText("Bigger bubble, more space" if key == "bubbles" else "Tile area = size")
-        if save:
+        page, hint = {"tiles": (self.tiles, "Tile area = size"),
+                      "grew": (self.changes, "Click to find it on the left")}.get(
+                          key, (self.bubbles, "Bigger bubble, more space"))
+        self.stack.setCurrentWidget(page)
+        self.hint.setText(hint)
+        if save and key != "grew":             # the next start opens a map again
             SETTINGS.map_style = key
             SETTINGS.save()
 

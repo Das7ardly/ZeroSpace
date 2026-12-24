@@ -1,6 +1,7 @@
 # PyInstaller spec: onedir, windowed. Run from the project root.
 import os
 ROOT = os.path.abspath(".")
+HELPER = os.path.join(ROOT, "native", "target", "release", "zs-mft.exe")      # fast scan; the app works without it
 EXCL_MOD = ["PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtPdf",
             "PySide6.QtSql", "PySide6.QtSvg", "PySide6.QtSvgWidgets", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
             "PySide6.QtMultimedia", "PySide6.QtWebEngineCore", "PySide6.QtDBus", "PySide6.QtConcurrent",
@@ -15,6 +16,7 @@ DROP_DIRS = ("translations", "/tls/", "\\tls\\", "networkinformation", "generic"
 a = Analysis([os.path.join(ROOT, "main.py")], pathex=[ROOT],
              datas=[(os.path.join(ROOT, "assets", "zerospace.ico"), "assets"),
                     (os.path.join(ROOT, "assets", "zerospace.png"), "assets")],
+             binaries=[(HELPER, ".")] if os.path.exists(HELPER) else [],
              hiddenimports=[], excludes=EXCL_MOD, noarchive=False)
 
 def keep(entry):
