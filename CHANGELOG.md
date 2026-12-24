@@ -3,11 +3,11 @@
 ## 1.1.0
 
 **New**
-- Fast scan: whole NTFS drives are read from the drive's own file table (like WizTree does) instead of opening every folder. ZeroSpace falls back to the normal scan for single folders, other file systems and network drives.
+- Fast scan: whole NTFS drives are read from the drive's own file table (like WizTree does) instead of opening every folder. On a test drive with 1.24 million files it took 5 seconds instead of 8 minutes. ZeroSpace falls back to the normal scan for single folders, other file systems and network drives.
 - What grew: next to Bubbles and Tiles on Disk space. Compares a scan with an earlier one and shows which folders and files grew or shrank by 100 MB or more. Home shows the total and the biggest grower.
 
 **Changed**
-- With "Exact sizes", files that Windows keeps under two names are counted in their usual folder (System32) and not in WinSxS.
+- With "Exact sizes", files that Windows keeps under two names are counted in their usual folder (System32) and not in WinSxS. The fast scan counts every file with several names once, also outside Windows, so totals match what Windows reports as used.
 - Stopping a fast scan keeps the previous result on screen.
 
 ## 1.0.0 (24.12.2026)

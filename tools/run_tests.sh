@@ -18,7 +18,7 @@ run() {   # run <name> <python arguments...>
   local name="$1"; shift
   if ZEROSPACE_DATA_DIR="$(mktemp -d)" "$PY" "$@" > "$OUT/$name.log" 2>&1; then
     echo "ok      $name"
-    grep -E "times\)|size on disk:|^skipped" "$OUT/$name.log" | sed "s/^/          /"
+    grep -E "file table [0-9]|size on disk: |^skipped" "$OUT/$name.log" | sed "s/^/          /"
   else
     echo "FAILED  $name"; tail -40 "$OUT/$name.log"; failed+=("$name")
   fi

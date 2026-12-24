@@ -164,15 +164,18 @@ if WIN:
     check(slow, full, top, "\\")
     t = time.monotonic()
     fast = fastscan.scan(drive)
-    t_fast = time.monotonic() - t
-    t = time.monotonic()
-    walk = scanner.scan(drive, exact=True)
-    t_walk = time.monotonic() - t
-    print(f"{drive} {fast.root.files:,} files: file table {t_fast:.1f} s, folder by folder {t_walk:.1f} s "
-          f"({t_walk / t_fast:.0f} times)")
-    print(f"size on disk: {fast.root.alloc / 1e9:.2f} GB and {walk.root.alloc / 1e9:.2f} GB, hidden "
-          f"{fast.hidden / 1e9:.2f} and {walk.hidden / 1e9:.2f} GB, files {fast.root.files:,} and {walk.root.files:,}")
-    assert fast.method == "table" and fast.hidden <= walk.hidden + 1e9
+    seconds = time.monotonic() - t
+    used = shutil.disk_usage(drive).used
+    print(f"{drive} {fast.root.files:,} files: file table {seconds:.1f} s")
+    print(f"size on disk: {fast.root.alloc / 1e9:.2f} GB, Windows says {used / 1e9:.2f} GB, "
+          f"of that not in any file: {fast.hidden / 1e9:.2f} GB")
+    # the files must explain what Windows calls used, without counting anything twice
+    assert fast.method == "table" and abs(fast.root.alloc - used) < 0.02 * used and fast.hidden < 0.1 * used
+    if os.environ.get("ZS_BENCH"):               # takes minutes on a large drive
+        t = time.monotonic()
+        walk = scanner.scan(drive, exact=True)
+        print(f"folder by folder: {time.monotonic() - t:.1f} s, {walk.root.files:,} files, "
+              f"{walk.root.alloc / 1e9:.2f} GB (counts hard links outside Windows more than once)")
     shutil.rmtree(temp, ignore_errors=True)
 else:
     if os.geteuid() or not shutil.which("mkntfs") or not shutil.which("ntfs-3g") or not os.path.exists("/dev/fuse"):
